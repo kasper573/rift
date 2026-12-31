@@ -8,7 +8,6 @@ use std::sync::Arc;
 
 use engine::core::content::{Content, ContentFile, FolderReader, parent_of, table_of};
 use engine::core::work::{OffFrame, Work, WorkStep};
-use engine::systems::GameSettings;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{AreaDef, AreaModule, GroupDef, TerrainDef};
@@ -28,7 +27,7 @@ use ui::theme;
 
 use super::kinds::{Armed, Narrowing, ReadyCard, Shelf};
 use super::select::selected_nodes;
-use super::{AreaFrame, AreaSnapshot, nodes, view_key};
+use super::{AreaFrame, AreaSnapshot, nodes};
 use crate::app::Editor;
 use crate::icons::{self, IconTone};
 use crate::kept_answer::{Answered, KeptAnswer};
@@ -290,25 +289,6 @@ pub fn arm(editor: &mut Editor, view_key: &str, card: Armed) {
     view.drawing.arm(card);
     view.catalogue.browse_all = false;
     view.catalogue.confirmed = None;
-}
-
-/// Opens the area worked in last, or the one the game starts in, with the thing at `path` in hand.
-pub(crate) fn put_in_the_world(editor: &mut Editor, path: &str) {
-    let worked_in = editor.views.area.active.clone();
-    let worked_in = worked_in.filter(|bundle| table_of(bundle) == Some(AreaDef::TABLE));
-    let starts_in = || {
-        let project = editor.project.as_ref()?;
-        let content = project.content.as_ref()?;
-        let start = &content.try_built::<GameSettings>()?.start;
-        project.reader().path_of(start.area).map(str::to_owned)
-    };
-    let Some(area) = worked_in.or_else(starts_in) else {
-        editor.warn("There is no area to put it in yet");
-        return;
-    };
-    editor.open_row(AreaDef::TABLE, &area);
-    editor.views.area.ensure_view(&area);
-    arm(editor, &view_key(&area), Armed::File(path.to_owned()));
 }
 
 /// How many of its cards' pictures the catalogue decodes in one frame: each is decoded whole,

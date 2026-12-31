@@ -1,10 +1,10 @@
 use bevy::math::{DVec3, Vec3};
 use editor::app::Editor;
+use editor::import;
 use editor::import::sheet::SheetPlace;
 use editor::project::watch::FolderChange;
 use editor::project::{Project, RowSelection};
 use editor::tabs::EditorPage;
-use editor::{import, row_form};
 use std::collections::{BTreeMap, BTreeSet};
 
 use editor::views::area::camera::AreaCanvas;
@@ -1219,9 +1219,8 @@ fn upstairs_in_a_building_the_pointer_is_over_the_floor_worked_on() {
     }
 }
 
-/// A card can be in hand before the game holds its thing: a model let go of over the stage, or a
-/// prop made a moment ago and put in the world from its page, while the stage still shows the area
-/// as it stood before. The card waits for the game that holds its thing and then lays it; it is
+/// A card can be in hand before the game holds its thing: a model let go of over the stage, while
+/// the stage still shows the area as it stood before. The card waits for the game that holds its thing and then lays it; it is
 /// put down, with the line that says so, only once the game has loaded without its file.
 #[test]
 fn a_card_in_hand_waits_for_the_game_that_holds_its_thing() {
@@ -1280,25 +1279,6 @@ fn a_card_in_hand_waits_for_the_game_that_holds_its_thing() {
         &lantern,
         Pos::new(4.0, 4.0),
         "a model let go of over the stage",
-    );
-
-    editor.open_row(PropDef::TABLE, &lantern);
-    let garden = brought_in(&mut editor, "Garden Lantern.glb");
-    let mut pages = Frames::new(egui::vec2(1400.0, 900.0));
-    let mut page = |editor: &mut Editor, events: Vec<egui::Event>| {
-        pages.run(events, |ui| {
-            row_form::show_row(editor, ui, PropDef::TABLE, &garden)
-        })
-    };
-    let button = page(&mut editor, Vec::new()).at("Put it in the world");
-    for events in support::click(button) {
-        page(&mut editor, events);
-    }
-    waits_then_lays(
-        &mut editor,
-        &garden,
-        Pos::new(2.0, 2.0),
-        "a prop put in the world before the game has loaded with it",
     );
 
     let spare = brought_in(&mut editor, "Spare Lantern.glb");

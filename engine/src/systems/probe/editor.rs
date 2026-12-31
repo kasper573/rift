@@ -967,23 +967,11 @@ pub struct EditorTalkLine {
 /// The play of what the thing on a page does.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorBehaviourPlayer {
-    /// Its buttons, such as the one that goes a step on.
-    pub buttons: Vec<EditorPlayerButton>,
     /// The node of the script it is at, as a JSON pointer into the file of the thing the page is
     /// about.
     pub at: Option<String>,
     /// The conversation it is in.
     pub conversation: Option<EditorConversation>,
-}
-
-/// A button of a play, by the word on it.
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-pub struct EditorPlayerButton {
-    pub label: String,
-    /// Where it stands, whether it shows there or is scrolled out of sight.
-    #[schemars(with = "RectSchema")]
-    pub rect: Rect<WindowPx>,
-    pub shows: bool,
 }
 
 /// A conversation as a play shows it: who speaks, the line on show, and once the last line shows
@@ -1331,14 +1319,11 @@ pub struct EditorPreview {
     pub run: Option<EditorPreviewRun>,
 }
 
-/// What runs in a preview: what it shows in words, whether it runs, the button that starts and
-/// stops it, and the way it is shown, such as how a terrain lies, where that is picked.
+/// What runs in a preview: what it shows in words, whether it runs, and the way it is shown, such as how a terrain lies, where that is picked.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorPreviewRun {
     pub said: String,
     pub running: bool,
-    #[schemars(with = "RectSchema")]
-    pub button: Rect<WindowPx>,
     pub way: Option<EditorPreviewWay>,
 }
 
@@ -1467,7 +1452,6 @@ pub struct EditorStrip {
     pub rect: Rect<WindowPx>,
     pub clip: String,
     pub lasts: Millis,
-    pub playing: bool,
     pub playhead: EditorMoment,
     pub marks: Vec<EditorStripMark>,
 }

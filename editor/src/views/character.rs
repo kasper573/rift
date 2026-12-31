@@ -820,7 +820,7 @@ pub(crate) fn preview_extras(editor: &mut Editor, ui: &mut Ui, key: &str) {
         }
         None => format!("{} · the game's start", name_of(settings.start.area)),
     };
-    form::kv_text(ui, "level", format!("{level}{next}"));
+    form::kv_text(ui, "Level", format!("{level}{next}"));
     let granted = class.as_ref().map_or(0, |class| class.granted_points(xp).0);
     let spent: u32 = character
         .skills
@@ -832,20 +832,14 @@ pub(crate) fn preview_extras(editor: &mut Editor, ui: &mut Ui, key: &str) {
         .sum();
     form::kv_text(
         ui,
-        "skill points",
+        "Skill points",
         format!(
             "{spent} spent of {granted} · {} left",
             granted.saturating_sub(spent)
         ),
     );
-    form::kv_text(ui, "health", format!("{} of {}", health, health));
-    form::kv_text(ui, "starts", starts);
-    controls::check(
-        ui,
-        &mut editor.views.preview.show_equipment,
-        "Show equipment",
-    )
-    .on_hover_text("Show the preview in what the character wears and holds");
+    form::kv_text(ui, "Health", format!("{} of {}", health, health));
+    form::kv_text(ui, "Starts", starts);
     space::group(ui);
     ui.horizontal_wrapped(|ui| {
         let play = play::plays(editor, ui, |ui| {

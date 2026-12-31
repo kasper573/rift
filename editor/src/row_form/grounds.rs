@@ -8,10 +8,10 @@ use bevy::prelude::Quat;
 use engine::core::content::{Content, ContentFile};
 use engine::core::math::{Offset, Pos};
 use engine::core::render::WorldPlace;
-use engine::core::units::{HourOfDay, Meters, Millis, Radians};
+use engine::core::units::{Meters, Millis, Radians};
 use engine::systems::actor::model::{ActorModel, crossed_cues};
 use engine::systems::actor::{Action, Motion, Pose};
-use engine::systems::area::weather::{WeatherDef, Wind};
+use engine::systems::area::weather::WeatherDef;
 use engine::systems::area::{
     self, Area, AreaReads, PICTURED_BED, PICTURED_CLARITIES, PICTURED_REACH, PICTURED_SHORE,
     Pictured, PicturedAir, TERRAIN_STAGE, TerrainDef, Weather,
@@ -20,62 +20,14 @@ use engine::systems::liquid::LiquidDef;
 use engine::systems::player;
 use strum::{AsRefStr, VariantArray};
 use ui::egui::{self, Color32, Rect, Ui, Vec2};
-use ui::{controls, field};
 
 use crate::app::Editor;
-use crate::keymap::EditorKey;
 use crate::shown::{self, ShownPreview, ShownRun, ShownWay};
 use crate::views::area::camera::{LENS, OrbitCamera, PITCH};
 use crate::views::area::viewport::{StageClip, StandingActor};
 use crate::views::not_shown;
+use crate::views::options;
 use crate::views::stage::{self as view_stage, StageLight, StageState, Turntable};
-use crate::views::world;
-
-/// The light a ground's preview is drawn under.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, VariantArray, AsRefStr)]
-#[strum(serialize_all = "lowercase")]
-pub enum PreviewLight {
-    #[default]
-    Noon,
-    Sunset,
-    Night,
-    Overcast,
-}
-
-impl PreviewLight {
-    /// The hour and the weather the preview is lit at, `fair` being the weather it has when none
-    /// is picked.
-    fn lit(self, fair: Weather) -> StageLight {
-        let (hour, weather) = match self {
-            PreviewLight::Noon => (HourOfDay::NOON, fair),
-            PreviewLight::Sunset => (HourOfDay(17.5), fair),
-            PreviewLight::Night => (HourOfDay(0.0), fair),
-            PreviewLight::Overcast => (
-                HourOfDay::NOON,
-                Weather {
-                    clouds: 1.0,
-                    water: 0.6,
-                    ..fair
-                },
-            ),
-        };
-        StageLight {
-            hour: Some(hour),
-            weather: Some(weather),
-            rained: None,
-        }
-    }
-}
-
-/// The sky a liquid's preview lies under.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, VariantArray, AsRefStr)]
-#[strum(serialize_all = "lowercase")]
-pub enum LiquidSky {
-    #[default]
-    Noon,
-    Sunset,
-    Storm,
-}
 
 /// How a terrain's preview lies: dry, soaked by rain, or under snow.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, VariantArray, AsRefStr)]
@@ -110,22 +62,10 @@ impl TerrainLies {
 }
 
 /// What the previews of terrains and liquids keep between frames.
+#[derive(Default)]
 pub struct GroundPreview {
-    pub hour: f32,
     pub lies: TerrainLies,
-    pub sky: LiquidSky,
     pub walker: Walker,
-}
-
-impl Default for GroundPreview {
-    fn default() -> GroundPreview {
-        GroundPreview {
-            hour: HourOfDay::NOON.0,
-            lies: TerrainLies::default(),
-            sky: LiquidSky::default(),
-            walker: Walker::default(),
-        }
-    }
 }
 
 /// Someone walking the ground of a preview, for its size to be told by and its steps heard.
@@ -135,23 +75,24 @@ pub struct Walker {
     way: Option<(String, u64, Vec<Pos<Meters>>)>,
     walked: Meters,
     played: Millis,
-    pub walking: bool,
+    paused: bool,
 }
 
 /// A terrain as the game draws it: forty metres of it with what grows on it at an hour of the
 /// day, dry, soaked or under snow, someone walking there.
 pub(super) fn show_terrain(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(content) = editor.loaded() else {
-        let size = stage_size(ui);
+        let size = options::stage_size(ui);
         not_shown(editor, ui, key, size);
         return;
     };
     let Some(terrain) = content.by_path::<TerrainDef>(key) else {
-        let size = stage_size(ui);
+        let size = options::stage_size(ui);
         not_shown(editor, ui, key, size);
         return;
     };
-    let GroundPreview { hour, lies, .. } = editor.views.preview.ground;
+    let lies = editor.views.preview.ground.lies;
+    let hour = editor.views.toggles.lights.hour;
     let view_key = format!("preview:{}/{key}", TerrainDef::TABLE);
     let middle = TERRAIN_STAGE.bounds().center();
     let seen = if terrain.get(&content).stands.is_empty() {
@@ -163,7 +104,7 @@ pub(super) fn show_terrain(editor: &mut Editor, ui: &mut Ui, key: &str) {
         TerrainLies::SnowedOn => PicturedAir::Freezing,
         TerrainLies::Dry | TerrainLies::Wet => PicturedAir::Mild,
     };
-    let size = stage_size(ui);
+    let size = options::stage_size(ui);
     let turntable = turntable(
         editor,
         ui,
@@ -185,7 +126,7 @@ pub(super) fn show_terrain(editor: &mut Editor, ui: &mut Ui, key: &str) {
         let rect = turntable.rect;
         let area = turntable.canvas.area();
         let lit = StageLight {
-            hour: Some(HourOfDay(hour)),
+            hour: Some(hour),
             weather: Some(Weather {
                 rain: 0.0,
                 ..area.weather.first()
@@ -194,13 +135,22 @@ pub(super) fn show_terrain(editor: &mut Editor, ui: &mut Ui, key: &str) {
         };
         (
             rect,
-            walk(editor, ui, &content, turntable, &view_key, stops, lit),
+            walk(
+                editor,
+                ui,
+                &content,
+                turntable,
+                (key, &view_key),
+                stops,
+                lit,
+            ),
         )
     });
-    let way = lying(ui, &mut editor.views.preview.ground.lies, falls.as_deref());
-    let said = format!("{} at {:02}:00", lies.as_ref(), hour.round() as u32 % 24);
-    plays(editor, ui, stood, ("Walk", &said, way), |ui, ground| {
-        world::hour_of_day(ui, &mut ground.hour);
+    let said = format!("{} at {:02}:00", lies.as_ref(), hour.0.round() as u32 % 24);
+    plays(editor, ui, stood, (key, &said), |editor, ui| {
+        let way = lying(ui, &mut editor.views.preview.ground.lies, falls.as_deref());
+        options::hour_of_day(ui, &content, &mut editor.views.toggles.lights.hour);
+        Some(way)
     });
 }
 
@@ -211,14 +161,14 @@ fn lying(ui: &mut Ui, lies: &mut TerrainLies, stage: Option<&Area>) -> ShownWay 
     if !shows(lies) {
         *lies = TerrainLies::Dry;
     }
-    let ways: Vec<TerrainLies> = (TerrainLies::VARIANTS.iter().copied())
+    let ways: Vec<(TerrainLies, String)> = (TerrainLies::VARIANTS.iter())
         .filter(|lies| shows(lies))
+        .map(|lies| (*lies, lies.as_ref().to_owned()))
         .collect();
-    let title = |lies: TerrainLies| lies.as_ref().to_owned();
-    let (picks, _) = field::kind_of(ui, "How it lies", &ways, title, lies);
+    let rect = options::pick(ui, "Weather", &ways, lies);
     ShownWay {
-        name: title(*lies),
-        rect: picks.rect,
+        name: lies.as_ref().to_owned(),
+        rect,
     }
 }
 
@@ -227,28 +177,30 @@ fn lying(ui: &mut Ui, lies: &mut TerrainLies, stage: Option<&Area>) -> ShownWay 
 /// lets them.
 pub(super) fn show_liquid(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(content) = editor.loaded() else {
-        let size = stage_size(ui);
+        let size = options::stage_size(ui);
         not_shown(editor, ui, key, size);
         return;
     };
     let Some(liquid) = content.by_path::<LiquidDef>(key) else {
-        let size = stage_size(ui);
+        let size = options::stage_size(ui);
         not_shown(editor, ui, key, size);
         return;
     };
     let clarity = liquid.get(&content).clarity;
     let beds = area::pictured_beds(&content, liquid);
-    let sky = editor.views.preview.ground.sky;
     let view_key = format!("preview:{}/{key}", LiquidDef::TABLE);
     let across = PICTURED_SHORE.0 + PICTURED_REACH.0;
     let down = (beds.len() as f64 * PICTURED_BED.0).max(f64::from(engine::core::ground::MIN_SIDE));
-    let size = stage_size(ui);
+    let size = options::stage_size(ui);
     let turntable = turntable(
         editor,
         ui,
         view_key.clone(),
         size,
-        looking_down_on(Pos::new(across / 2.0, down / 2.0), across),
+        looking_down_on(
+            Pos::new(across / 2.0, down / 2.0),
+            across * NEAR_SEEN_NARROWER,
+        ),
         Pictured::Liquid(liquid),
     );
     let mut stood = None;
@@ -294,51 +246,31 @@ pub(super) fn show_liquid(editor: &mut Editor, ui: &mut Ui, key: &str) {
         }
         let area = turntable.canvas.area().clone();
         let stops = |on: AreaReads<'_>| wade_out(on, beds.len(), across);
-        let fair = area.weather.first();
-        let lit = match sky {
-            LiquidSky::Noon => (HourOfDay::NOON, fair),
-            LiquidSky::Sunset => (HourOfDay(17.5), fair),
-            LiquidSky::Storm => (
-                HourOfDay::NOON,
-                Weather {
-                    wind: Wind {
-                        strength: 1.0,
-                        ..fair.wind
-                    },
-                    clouds: 1.0,
-                    water: 1.0,
-                    rain: 1.0,
-                    ..fair
-                },
-            ),
-        };
         let rect = turntable.rect;
-        let lit = StageLight {
-            hour: Some(lit.0),
-            weather: Some(lit.1),
-            rained: None,
-        };
-        let walks = walk(editor, ui, &content, turntable, &view_key, stops, lit);
+        let lit = options::light(editor, &area);
+        let walks = walk(
+            editor,
+            ui,
+            &content,
+            turntable,
+            (key, &view_key),
+            stops,
+            lit,
+        );
         stood = Some((rect, walks));
     }
-    let picked = &mut editor.views.preview.ground.sky;
-    let title = |sky: LiquidSky| sky.as_ref().to_owned();
-    let (picks, _) = field::kind_of(ui, "Its sky", LiquidSky::VARIANTS, title, picked);
-    let way = ShownWay {
-        name: title(*picked),
-        rect: picks.rect,
-    };
-    plays(editor, ui, stood, ("Wade", sky.as_ref(), way), |_, _| {});
+    let said = editor.views.toggles.lights.sky.as_ref().to_owned();
+    plays(editor, ui, stood, (key, &said), options::lights);
 }
 
 /// Stands the ground of `turntable` in the light `lit` with the game's player on it, walking the
-/// way round `stops` while the preview walks. Whether there is a way to walk.
+/// way round `stops`. Whether there is a way to walk.
 fn walk(
     editor: &mut Editor,
     ui: &Ui,
     content: &Content,
     turntable: Turntable,
-    view_key: &str,
+    (key, view_key): (&str, &str),
     stops: impl FnOnce(AreaReads<'_>) -> Vec<Pos<Meters>>,
     lit: StageLight,
 ) -> bool {
@@ -347,39 +279,27 @@ fn walk(
         .as_ref()
         .map_or(0, |project| project.content_generation);
     let area = turntable.canvas.area().clone();
+    let paused = editor.views.toggles.is_paused(key);
     let walker = &mut editor.views.preview.ground.walker;
+    walker.paused = paused;
     let (actor, walks) = walker.stand(ui, content, &area, (view_key, generation), stops);
     turntable.stand(editor, ui, vec![actor], lit);
     walks
 }
 
-/// The row under a ground's stage: what starts and stops the walk, by its key too, where there
-/// is a way to walk, and `beside` at its far end. Tells the probe what the preview `stood` shows,
-/// `said` in words, and the `way` it is shown, picked beside it.
+/// The `rows` under a ground's stage. Tells the probe what the preview `stood` shows, `said` in
+/// words, and the way it is shown, which the rows pick.
 fn plays(
     editor: &mut Editor,
     ui: &mut Ui,
     stood: Option<(Rect, bool)>,
-    (walk, said, way): (&str, &str, ShownWay),
-    beside: impl FnOnce(&mut Ui, &mut GroundPreview),
+    (key, said): (&str, &str),
+    rows: impl FnOnce(&mut Editor, &mut Ui) -> Option<ShownWay>,
 ) {
-    let ground = &mut editor.views.preview.ground;
     let walks = stood.is_some_and(|(_, walks)| walks);
-    let mut button = Rect::NOTHING;
-    ui.horizontal(|ui| {
-        if walks {
-            let word = if ground.walker.walking { "Stop" } else { walk };
-            let pressed = ui.input_mut(|input| EditorKey::PlayPreview.consume(input));
-            let play = controls::keyed(ui, word, Some(&EditorKey::PlayPreview.cap()), true);
-            button = play.rect;
-            if play.clicked() || pressed {
-                ground.walker.walking = !ground.walker.walking;
-            }
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            beside(ui, ground);
-        });
-    });
+    options::play_or_pause(editor, ui, key, true);
+    let walks = walks && !editor.views.toggles.is_paused(key);
+    let way = rows(editor, ui);
     if let Some((rect, _)) = stood
         && shown::probed(ui.ctx())
     {
@@ -392,9 +312,8 @@ fn plays(
                 pieces: Vec::new(),
                 run: Some(ShownRun {
                     said: said.to_owned(),
-                    running: walks && ground.walker.walking,
-                    button,
-                    way: Some(way),
+                    running: walks,
+                    way,
                 }),
             },
         );
@@ -403,8 +322,7 @@ fn plays(
 
 impl Walker {
     /// The game's player on `area`, the ground of the stage `view_key` as the content of
-    /// `generation` has it: on the way round `stops`, walking on along it while the preview
-    /// walks, as fast as its walk covers ground and the liquid it wades leaves it. Whether there
+    /// `generation` has it: on the way round `stops`, walking on along it as fast as its walk covers ground and the liquid it wades leaves it. Whether there
     /// is a way to walk.
     fn stand(
         &mut self,
@@ -436,10 +354,9 @@ impl Walker {
             way.first().copied().unwrap_or(actor.place.at),
             Offset::new(0.0, 1.0),
         ));
-        if let Some(pace) = pace
-            && self.walking
-        {
+        if let Some(pace) = pace {
             let dt = ui.input(|input| input.stable_dt).min(0.1);
+            let dt = if self.paused { 0.0 } else { dt };
             let kept = area.at_hand().pace_at(content, at);
             let before = self.played;
             self.played = Millis(before.0 + dt * kept * 1000.0);
@@ -531,12 +448,6 @@ fn along(way: &[Pos<Meters>], walked: Meters) -> Option<(Pos<Meters>, Offset<Met
     None
 }
 
-/// How large the stage of a ground or of something built is in `ui`.
-pub(super) fn stage_size(ui: &Ui) -> Vec2 {
-    let width = ui.available_width();
-    Vec2::new(width, (width * 0.7).min(420.0))
-}
-
 /// The stage `view_key` keeps, `size` large, drawing `pictured`: first seen through `camera`.
 pub(super) fn turntable(
     editor: &mut Editor,
@@ -557,10 +468,9 @@ pub(super) fn turntable(
     turntable
 }
 
-/// Stands the ground of `turntable` bare, in the light the previews are set to on a fair day.
+/// Stands the ground of `turntable` bare, in the light previews are shown in.
 pub(super) fn stand(editor: &mut Editor, ui: &Ui, turntable: Turntable) {
-    let fair = turntable.canvas.area().weather.first();
-    let lit = editor.views.preview.light.lit(fair);
+    let lit = options::light(editor, turntable.canvas.area());
     turntable.stand(editor, ui, Vec::new(), lit);
 }
 
@@ -572,15 +482,10 @@ const LITTER_SEEN: f64 = 14.0;
 /// points of the round its way is found.
 const LOOP: Meters = Meters(5.0);
 const LOOP_STOPS: u32 = 8;
+/// How many times what lies in the middle must fit for what lies nearest to fit too.
+const NEAR_SEEN_NARROWER: f64 = 1.45;
 /// How far apart a liquid is tried for how far out it lets a wader go.
 const WADE_STEP: Meters = Meters(0.25);
-
-/// Picks the light the previews are drawn under.
-pub(super) fn lights(editor: &mut Editor, ui: &mut Ui) {
-    let picked = &mut editor.views.preview.light;
-    let title = |light: PreviewLight| light.as_ref().to_owned();
-    field::kind_of(ui, "Its light", PreviewLight::VARIANTS, title, picked);
-}
 
 /// A camera looking down at `at` from the editor's pitch, from as far as takes in `across`
 /// metres of ground.

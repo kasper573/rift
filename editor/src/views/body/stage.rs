@@ -18,9 +18,9 @@ use engine::systems::actor::stance::{self, StanceId, StanceRow};
 use engine::systems::actor::{ActorModel, Appearance, LookDef, Motion, Pose, held};
 use engine::systems::area::Pictured;
 use engine::systems::item::{ItemDef, ItemId, Wear};
-use ui::egui::{self, Rect, Ui, UiBuilder, Vec2};
+use ui::egui::{self, Rect, Ui, UiBuilder};
 use ui::input::NumberField;
-use ui::{chip, controls, face, form, menu, sheet};
+use ui::{controls, face, form, sheet};
 
 use super::grips::{self, Handle, HandleOf};
 use super::hitbox;
@@ -30,7 +30,7 @@ use crate::app::Editor;
 use crate::project::ContentEdit;
 use crate::shown::{self, ShownHandle, ShownPreview};
 use crate::views::area::viewport::{StageClip, StageLayers, StandingActor};
-use crate::views::{cues, stage as view_stage};
+use crate::views::{options, stage as view_stage};
 
 /// How far from the middle of the stage a body walks its loop.
 const LOOP: f64 = 1.2;
@@ -54,11 +54,20 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef) -
         let clips = clips_of(&project.as_ref()?.files, &mut views.gltfs, row);
         clips.into_iter().find(|clip| clip.name == name)
     };
-    let rounds = editor.views.toggles.rounds;
+    let paused = editor.views.toggles.is_paused(key);
     let view = editor.views.body.views.view_mut(key);
-    let rounds = view.plays_in_rounds().then_some(rounds);
+    let once = view.plays_in_rounds();
     let length = playing.as_ref().map(|clip| clip.length.millis());
-    cues::advance(ui, &mut view.scrub, length, rounds);
+    match length {
+        Some(length) if !paused => view.scrub.advance(ui, length, once),
+        _ => view.scrub.stand(),
+    }
+    if let Some(length) = length
+        && view.scrub.stepped(ui, length)
+    {
+        editor.views.toggles.pause(key);
+    }
+    let view = editor.views.body.views.view_mut(key);
     let playhead = view.scrub.playhead;
     let marks = row.marks.get(&name).cloned().unwrap_or_default();
     let crossed = length.map_or_else(Vec::new, |length| {
@@ -66,9 +75,8 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef) -
     });
     let gait = matches!(shown.motion, Motion::Action(action) if action.moves());
     let pace = marks.pace.filter(|_| gait);
-    if let Some(pace) = pace
-        && view.scrub.playing
-    {
+    let walks = !editor.views.toggles.is_paused(key);
+    if let Some(pace) = pace.filter(|_| walks) {
         let dt = f64::from(ui.input(|input| input.stable_dt).min(0.1));
         view.walked = (view.walked + pace.0.0 * dt) % (TAU * LOOP);
         ui.ctx().request_repaint();
@@ -77,10 +85,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef) -
         around(view.walked / LOOP, pace.is_some()).scaled(model.drawn_scale(tried.look.size));
     view.stage.following = place.at - view_stage::center();
     let mut state = std::mem::take(&mut view.stage);
-    let size = Vec2::new(
-        ui.available_width(),
-        (ui.available_height() * 0.5).max(140.0),
-    );
+    let size = options::stage_size(ui);
     let turntable = view_stage::turntable(
         editor,
         ui,
@@ -106,7 +111,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef) -
     );
     let mut handles = grips::of_body(row);
     let plays = playing.as_ref().map(|clip| &clip.name);
-    let dragging = touch(
+    touch(
         editor,
         &turntable.over(ui),
         key,
@@ -115,9 +120,6 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef) -
         &mut handles,
         (place.at, plays),
     );
-    if dragging {
-        editor.views.toggles.turning = false;
-    }
     let mut hands = model.hands().to_vec();
     for handle in &handles {
         if let HandleOf::Hand(index) = handle.of
@@ -150,7 +152,8 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef) -
         cast.extend(seat.and_then(|seat| rider(&content, row, &staged, seat)));
     }
     let rect = turntable.rect;
-    turntable.stand(editor, ui, cast, view_stage::StageLight::default());
+    let lit = options::light(editor, turntable.canvas.area());
+    turntable.stand(editor, ui, cast, lit);
     over(editor, ui, key, row, rect);
     playing
 }
@@ -234,7 +237,7 @@ fn rider(
 }
 
 /// The hitbox and the handles over the stage, picked by a click and dragged: `handles` are left as
-/// a drag under way has them. Says whether one is dragged, so the stage keeps still.
+/// a drag under way has them.
 fn touch(
     editor: &mut Editor,
     ui: &Ui,
@@ -243,41 +246,28 @@ fn touch(
     staged: &Staged,
     handles: &mut [Handle],
     (at, plays): (Pos<Meters>, Option<&ClipName>),
-) -> bool {
-    let toggles = &editor.views.toggles;
-    let (hitbox_shown, grips_shown) = (toggles.hitbox, toggles.grips);
+) {
     let view = editor.views.body.views.view_mut(key);
-    if !hitbox_shown {
-        view.hitbox.let_go();
-    }
     view.chosen = view.chosen.filter(|chosen| match chosen {
-        Chosen::Hitbox => hitbox_shown,
-        Chosen::Handle(of) => grips_shown && handles.iter().any(|handle| handle.of == *of),
+        Chosen::Hitbox => true,
+        Chosen::Handle(of) => handles.iter().any(|handle| handle.of == *of),
     });
     let chosen = view.chosen;
-    let sized = if hitbox_shown {
-        hitbox::overlay(
-            ui,
-            &staged.canvas,
-            &staged.response,
-            at,
-            row.hitbox.into(),
-            chosen == Some(Chosen::Hitbox),
-            &mut view.hitbox,
-        )
-    } else {
-        hitbox::Touched::default()
-    };
+    let sized = hitbox::overlay(
+        ui,
+        &staged.canvas,
+        &staged.response,
+        at,
+        row.hitbox.into(),
+        chosen == Some(Chosen::Hitbox),
+        &mut view.hitbox,
+    );
     view.grips.work_on(handles);
     let handle = match chosen {
         Some(Chosen::Handle(of)) => Some(of),
         _ => None,
     };
-    let touched = if grips_shown {
-        grips::overlay(editor, ui, key, staged, handles, handle)
-    } else {
-        grips::Touched::default()
-    };
+    let touched = grips::overlay(editor, ui, key, staged, handles, handle);
     let named = |of: HandleOf| match of {
         HandleOf::Hand(index) => row.hands.get(index).map_or("Hand", |hand| &hand.name),
         HandleOf::Seat => "Seat",
@@ -312,14 +302,12 @@ fn touch(
         (None, false) if clicked => None,
         (None, false) => view.chosen,
     };
-    let dragging = view.hitbox.dragging();
     if let Some(sized) = sized.sized {
         super::set_hitbox(editor, key, sized);
     }
     if let Some(kept) = touched.kept {
         set_handle(editor, key, kept);
     }
-    dragging
 }
 
 /// Has the body at `key` hold its hand or seat where `handle` is.
@@ -387,33 +375,17 @@ pub(super) fn trying(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef)
         return;
     };
     let mut tried = editor.views.body.views.view(key).tried.clone();
-    ui.horizontal(|ui| {
-        menu::button(ui, "Try an item or a rider", |ui| {
-            menu::list(320.0).show(ui, |ui| {
-                if row.ridden.is_some() && menu::entry(ui, "A rider").clicked() {
-                    tried = Some(Tried::Rider);
-                    ui.close();
-                }
-                for (id, item) in content.table::<ItemDef>().iter() {
-                    let worn = item.wear(&content).is_some();
-                    if worn && menu::entry(ui, item.name.as_str()).clicked() {
-                        tried = Some(Tried::Item(id.path(&content).to_owned()));
-                        ui.close();
-                    }
-                }
-            });
-        });
-        let named = match &tried {
-            Some(Tried::Item(path)) => Some(editor.name_of(path)),
-            Some(Tried::Rider) => Some("A rider".to_owned()),
-            None => None,
-        };
-        if let Some(named) = named
-            && chip::closable(ui, &named).1
-        {
-            tried = None;
+    let mut offered = vec![(None, "nothing".to_owned())];
+    if row.ridden.is_some() {
+        offered.push((Some(Tried::Rider), "a rider".to_owned()));
+    }
+    for (id, item) in content.table::<ItemDef>().iter() {
+        if item.wear(&content).is_some() {
+            let path = id.path(&content).to_owned();
+            offered.push((Some(Tried::Item(path)), item.name.as_str().to_owned()));
         }
-    });
+    }
+    options::pick(ui, "With", &offered, &mut tried);
     editor.views.body.views.view_mut(key).tried = tried;
 }
 

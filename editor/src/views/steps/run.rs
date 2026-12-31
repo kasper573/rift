@@ -3,7 +3,6 @@ use std::time::Duration;
 
 use bevy::ecs::message::{MessageCursor, Messages};
 use bevy::prelude::{Entity, World};
-use bevy::time::TimeUpdateStrategy;
 use bevy_replication::ToClient;
 use engine::core::content::{Content, ContentFile, LeafKind, fields_file};
 use engine::core::ground::HousedIn;
@@ -17,7 +16,7 @@ use engine::core::script::{
 use engine::core::text::{self, StyledLine, TextLook, Typesetting, Typing};
 use engine::core::time::{UnixMillis, UtcHour, WallClock};
 use engine::core::units::{HourOfDay, MeterPos, Meters, Seconds};
-use engine::systems::actor::{BodyDef, BodyId, mirror};
+use engine::systems::actor::{BodyDef, mirror};
 use engine::systems::area::{
     self, AREA_RUNNER, AreaDef, AreaId, AreaObject, AreaReads, LaidModule, OBJECT_RUNNER, Place,
     Started, spawned,
@@ -45,11 +44,10 @@ use engine::systems::window::WindowStep;
 use engine::systems::{self, GameSettings, TICK_HZ};
 use ui::egui::{self, RichText, Ui};
 use ui::face::TextRole;
-use ui::glyph::Mark;
 use ui::input::{InputField, NumberField};
 use ui::{controls, draft, form, ink, space, theme};
 
-use super::session::PlayAsk;
+use super::session::RefusedPlay;
 use crate::app::Editor;
 use crate::does;
 use crate::keymap::EditorKey;
@@ -58,11 +56,13 @@ use crate::names::title_of_file;
 use crate::project::files::content_holding;
 use crate::reaches::{item_reach, quest_reach};
 use crate::scene_graph;
-use crate::shown::{ShownConversation, ShownPlayerButton};
+use crate::shown::ShownConversation;
 use crate::stage::PlayedAs;
 use crate::stage::live::{self, Framed, LiveShown, SkillUsedFrom, SkillUserLevel, WorldMirror};
 use crate::thumbs::ProjectImages;
 use crate::views::character::QuestStanding;
+use crate::views::options;
+use crate::views::rounds::REST;
 use crate::views::stage::StageState;
 
 const CLIENT: u32 = 1;
@@ -77,12 +77,14 @@ const MOST_OWED: f32 = 0.25;
 const SHOWN_ROUND: Meters = Meters(14.0);
 
 /// What a play starts from.
-#[derive(Clone)]
-pub(crate) struct RunSetup {
-    pub event: String,
+#[derive(Clone, PartialEq)]
+pub struct RunSetup {
+    /// The trigger that is played, by the engine's name of its event: none while the thing is
+    /// shown at rest.
+    pub event: Option<String>,
     pub played_as: PlayedAs,
     /// The hour of the game's day it plays at.
-    pub game_hour: HourOfDay,
+    pub hour: HourOfDay,
     /// Where whoever plays stands with quests, each by its file.
     pub quests: BTreeMap<String, QuestStanding>,
     /// What they remember, each memory by its file.
@@ -96,9 +98,9 @@ pub(crate) struct RunSetup {
 impl Default for RunSetup {
     fn default() -> RunSetup {
         RunSetup {
-            event: EventKind::of::<Interacted>().name().to_owned(),
+            event: None,
             played_as: PlayedAs::default(),
-            game_hour: HourOfDay::NOON,
+            hour: HourOfDay::NOON,
             quests: BTreeMap::new(),
             memories: BTreeMap::new(),
             bag: BTreeMap::new(),
@@ -114,10 +116,7 @@ pub enum StepsRunState {
     Waiting {
         left: Duration,
     },
-    Paused {
-        what: String,
-    },
-    Stepping,
+    Paused,
     /// Never begun: it is a talk with someone hostile, whom the game has nobody talk with.
     Unspoken,
     Ended,
@@ -126,29 +125,25 @@ pub enum StepsRunState {
 pub struct StepsRun {
     pub of: RunOwner,
     pub generation: u64,
+    setup: RunSetup,
+    /// How long it has been over for.
+    over_for: Seconds,
     world: World,
     clock: WallClock,
     owner: Owner,
     subject: Entity,
     conn: Entity,
     cursor: MessageCursor<ToClient<NotificationSent>>,
-    traced: usize,
-    visited: Vec<TraceStep>,
-    walks: Vec<NodeWalk>,
+    traced: Traced,
     /// What the game told whoever plays, the first first.
     pub notices: Vec<String>,
     pub state: StepsRunState,
-    flow: Option<FlowKey>,
     inputs: InputMap,
     pub conversation: Option<Conversation>,
     /// The line of the conversation on show.
     line: usize,
     /// How far the line on show has typed out.
     typing: Option<LineTyping>,
-    /// Whether the conversation on show was given the keys.
-    has_keys: bool,
-    /// Whether it goes a step at a time.
-    stepped: bool,
     /// Whether it went on for as long as a play is run ahead without coming to a pause.
     endless: bool,
     /// The game's time it has yet to play through, in seconds.
@@ -250,104 +245,81 @@ pub fn owner_row(content: &Content, table: &str, key: &str, pointer: &str) -> Op
     })
 }
 
-/// The buttons of the play of `owner`, and under them what it starts from. Where the page is of
-/// a file `owner` shares, `shared` names it, and only what that file has it do is played.
-pub fn panel(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner, shared: Option<&str>) {
-    sync_with_content(editor);
-    let procedures = procedures_of(editor, owner.row);
-    let mut setup: RunSetup = editor.views.steps.setup_of(owner);
-    let events = events_of(editor, owner, &procedures, shared);
-    if events.is_empty() {
+/// What the play of `owner` starts from, as its page has it set.
+pub(crate) fn setup_of(editor: &Editor, owner: &RunOwner) -> RunSetup {
+    RunSetup {
+        hour: editor.views.toggles.lights.hour,
+        ..editor.views.steps.setup_of(owner)
+    }
+}
+
+/// Keeps the play of `owner` from `setup` going, round after round, and has it begin anew once the
+/// game or what it starts from is another: why it can't be played, where the game refuses it.
+pub(crate) fn keep_on(
+    editor: &mut Editor,
+    ui: &Ui,
+    (owner, setup): (&RunOwner, &RunSetup),
+    paused: bool,
+) -> Result<(), String> {
+    ui.ctx().request_repaint();
+    let project = editor.project.as_ref();
+    let generation = project.map_or(0, |project| project.content_generation);
+    let steps = &mut editor.views.steps;
+    let run = steps.run_of_mut(owner);
+    if let Some(run) = run.filter(|run| run.generation == generation && run.setup == *setup) {
+        let dt = Seconds(ui.input(|input| input.stable_dt));
+        if run.lingers() && !paused {
+            run.over_for += dt;
+        }
+        if !run.unseen && !paused {
+            run.pass_time(dt);
+        }
+        if paused || run.over_for < REST {
+            return Ok(());
+        }
+    }
+    let from = (owner.clone(), generation, setup.clone());
+    if let Some(refused) = steps
+        .refused
+        .as_ref()
+        .filter(|refused| refused.from == from)
+    {
+        return Err(refused.why.clone());
+    }
+    if !is_ready(editor, owner) {
+        return Ok(());
+    }
+    match start_run(editor, owner, setup) {
+        Ok(mut run) => {
+            if run.state != StepsRunState::Unspoken {
+                run.go();
+            }
+            editor.views.steps.run = Some(run);
+            Ok(())
+        }
+        Err(why) => {
+            let steps = &mut editor.views.steps;
+            steps.run = None;
+            steps.refused = Some(RefusedPlay {
+                from,
+                why: why.clone(),
+            });
+            Err(why)
+        }
+    }
+}
+
+/// What the play of `owner` says, in a line, what the game told whoever plays, and the
+/// conversation they are in.
+pub(crate) fn words(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner) {
+    let Some(run) = editor.views.steps.run_of(owner) else {
         return;
-    }
-    if !events.iter().any(|event| event.name == setup.event) {
-        setup.event = events
-            .first()
-            .map(|event| event.name.clone())
-            .unwrap_or_default();
-    }
-    let pass = ui.ctx().cumulative_pass_nr();
-    let ready = editor.views.steps.asked_of(owner) && is_ready(editor, owner);
-    let asked = editor.views.steps.take_asked(owner, pass, ready);
-    let run = editor.views.steps.run_of(owner);
-    let playing = run.is_some_and(StepsRun::plays);
-    let starting = editor.views.steps.asked_of(owner) && !playing;
-    if editor.views.steps.asked_of(owner) {
-        ui.ctx().request_repaint();
-    }
-    let choosing = run.is_some_and(StepsRun::choosing);
-    let mut ask = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let (mark, word) = if playing || starting {
-            (Mark::Stop, "Stop")
-        } else {
-            (Mark::Play, "Play")
-        };
-        let play = controls::marked_keyed(ui, mark, word, &EditorKey::TryIt.cap());
-        if told(ui, word, play).clicked() {
-            ask = Some(PlayAsk::PlayOrStop);
-        }
-        let step = ui
-            .add_enabled_ui(!choosing, |ui| controls::marked(ui, Mark::Skip, "Step"))
-            .inner;
-        if told(ui, "Step", step).clicked() {
-            ask = Some(PlayAsk::Step);
-        }
-        let restart = controls::marked(ui, Mark::Reload, "Restart");
-        if told(ui, "Restart", restart).clicked() {
-            ask = Some(PlayAsk::Restart);
-        }
-    });
-    space::group(ui);
-    match ask {
-        Some(PlayAsk::PlayOrStop) if starting => editor.views.steps.forget_asked(),
-        Some(ask) => editor.views.steps.ask(owner, ask, pass),
-        None => {}
-    }
-    match asked {
-        Some(PlayAsk::PlayOrStop) if playing => editor.views.steps.run = None,
-        Some(PlayAsk::PlayOrStop) => start(editor, owner, &setup, false),
-        Some(PlayAsk::Restart) => start(editor, owner, &setup, false),
-        Some(PlayAsk::Step) if playing => {
-            if let Some(run) = editor.views.steps.run_of_mut(owner) {
-                run.step_on();
-            }
-        }
-        Some(PlayAsk::Step) => start(editor, owner, &setup, true),
-        None => {}
-    }
-    let said = match editor.views.steps.run_of_mut(owner) {
-        None if starting => "Starting".to_owned(),
-        None => String::new(),
-        Some(run) => {
-            if run.goes_on_alone() || run.lingers() {
-                if !run.unseen {
-                    run.pass_time(ui.input(|input| input.stable_dt));
-                }
-                ui.ctx().request_repaint();
-            }
-            run.said()
-        }
     };
-    // The line is there whether it says something or not, so what stands under it stays put.
-    ui.add(egui::Label::new(theme::muted(said).size(12.5)).truncate());
-    let notices = editor.views.steps.run_of(owner).map(|run| &run.notices);
-    for notice in notices.into_iter().flatten() {
-        ui.add(egui::Label::new(theme::muted(notice).size(12.5)).wrap());
+    let said = run.said().into_iter();
+    for said in said.chain(run.notices.iter().cloned()) {
+        ui.add(egui::Label::new(theme::muted(said).size(12.5)).wrap());
     }
     conversation_box(editor, ui, owner);
-    ui.add_enabled_ui(!playing, |ui| {
-        starts_from(
-            editor,
-            ui,
-            owner,
-            (&events, &procedures),
-            shared,
-            &mut setup,
-        );
-    });
-    editor.views.steps.set_setup(owner, setup);
 }
 
 /// The conversation the play of `owner` is in, as the game shows it: a line at a time, and the
@@ -375,14 +347,6 @@ fn conversation_box(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner) {
         return;
     };
     let id = egui::Id::new("conversation of a play");
-    // The talk has the keys from its first line on, and again whenever nothing else has them: a
-    // press on a button of the play leaves them with nothing.
-    let free = ui.memory(|memory| memory.focused().is_none());
-    let starts = !run.has_keys;
-    if free || starts {
-        run.has_keys = true;
-        ui.memory_mut(|memory| memory.request_focus(id));
-    }
     let has_keys = ui.memory(|memory| memory.has_focus(id));
     if has_keys {
         // The key that leaves the talk would else only take the keys from its box.
@@ -488,6 +452,14 @@ fn conversation_box(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner) {
     });
     let rect = shown.response.rect;
     let held = ui.interact(rect, id, egui::Sense::focusable_noninteractive());
+    // The talk goes on by itself on its page, so it takes the keys only from who presses it.
+    let pressed = |input: &egui::InputState| {
+        let at = input.pointer.interact_pos();
+        input.pointer.any_pressed() && at.is_some_and(|at| rect.contains(at))
+    };
+    if ui.input(pressed) {
+        ui.memory_mut(|memory| memory.request_focus(id));
+    }
     held.widget_info(|| {
         egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "The conversation")
     });
@@ -505,28 +477,18 @@ fn conversation_box(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner) {
                 has_keys,
             });
     });
-    let height = rect.height();
-    let before: Option<f32> = ui.data(|data| data.get_temp(id));
-    ui.data_mut(|data| data.insert_temp(id, height));
-    if before != Some(height) || starts {
-        shown.response.scroll_to_me(None);
-    }
-    // Whoever goes on in the talk itself plays it as the game does, whatever was stepped before.
-    if went.is_some() {
-        run.set_step(false);
-    }
     match went {
         Some(TalkKey::GoOn) if typed.is_some() => run.show_whole(),
         Some(TalkKey::GoOn) => run.next_line(),
         Some(TalkKey::Answer(index)) => {
             run.pick(index);
-            run.resume();
+            run.go();
         }
         Some(TalkKey::Leave) => {
             run.leave();
-            run.resume();
+            run.go();
         }
-        Some(TalkKey::Stop) => views.steps.run = None,
+        Some(TalkKey::Stop) => ui.memory_mut(|memory| memory.surrender_focus(id)),
         None => {}
     }
 }
@@ -554,17 +516,19 @@ const ANSWER_KEYS: [InputAction; 9] = [
 
 /// An event a thing answers, by the engine's name of it and by what the trigger that does is
 /// called.
-struct PlayedEvent {
-    name: String,
-    title: String,
+pub(crate) struct PlayedEvent {
+    pub name: String,
+    pub title: String,
 }
 
-fn events_of(
+/// The events the triggers of `owner` answer. Where the page is of a file `owner` shares, `shared`
+/// names it, and only what that file has it do is told.
+pub(crate) fn events_of(
     editor: &Editor,
     owner: &RunOwner,
-    procedures: &[std::sync::Arc<Procedure>],
     shared: Option<&str>,
 ) -> Vec<PlayedEvent> {
+    let procedures = procedures_of(editor, owner.row);
     let content = editor.project.as_ref().and_then(|p| p.content.as_ref());
     let lowered = content.map(|content| content.built::<LoweredOwners>());
     let lowered = lowered.map_or(&[][..], |lowered| lowered.of(owner.row));
@@ -597,29 +561,12 @@ fn events_of(
     events
 }
 
-/// The body of whoever a play that starts from `setup` is played as.
-pub(crate) fn body_of(content: &Content, setup: &RunSetup) -> BodyId {
-    let settings = content.built::<GameSettings>();
-    let first_look = || &settings.player.first_class().get(content).look;
-    let look = match &setup.played_as {
-        PlayedAs::TestCharacter(path) => content
-            .by_path::<TestCharacterDef>(path)
-            .map(|character| character.get(content).look(content)),
-        PlayedAs::Body(path) => {
-            let body = content.by_path::<BodyDef>(path);
-            return body.unwrap_or_else(|| first_look().resolve(content).body);
-        }
-        PlayedAs::NewCharacter => None,
-    };
-    look.unwrap_or_else(first_look).resolve(content).body
-}
-
-/// Picks who `owner` is played as: a new character, a test character, or for a status, which
-/// creatures bear too, a new character in any body.
+/// Picks who `owner` is played as, in a row that asks for `asked`: a new character, a test
+/// character, or for a status, which creatures bear too, a new character in any body.
 pub(crate) fn pick_whom(
     editor: &mut Editor,
     ui: &mut Ui,
-    owner: &RunOwner,
+    (asked, owner): (&str, &RunOwner),
     content: &Content,
     picked: &mut PlayedAs,
 ) {
@@ -631,152 +578,100 @@ pub(crate) fn pick_whom(
     let bodies = bodies
         .filter(|_| owner.row.kind == STATUS_EFFECT_RUNNER)
         .map(|path| (PlayedAs::Body(path.clone()), editor.name_of(path)));
-    let offered: Vec<(PlayedAs, String)> =
-        std::iter::once((PlayedAs::NewCharacter, "a new character".to_owned()))
-            .chain(characters)
-            .chain(bodies)
-            .collect();
-    let named = offered.iter().find(|(whom, _)| whom == picked);
-    controls::combo(("play-character", &owner.label))
-        .selected_text(named.map_or("", |(_, name)| name.as_str()))
-        .width((ui.available_width() - 8.0).max(COUNT_WIDTH))
-        .truncate()
-        .show_ui(ui, |ui| {
-            for (whom, name) in &offered {
-                ui.selectable_value(picked, whom.clone(), name);
-            }
-        });
+    let anew = (PlayedAs::NewCharacter, "a new character".to_owned());
+    let offered: Vec<(PlayedAs, String)> = std::iter::once(anew)
+        .chain(characters)
+        .chain(bodies)
+        .collect();
+    options::pick(ui, asked, &offered, picked);
 }
 
-/// What a play starts from, a row each: the trigger played where the thing has several, who
-/// plays, the hour, and where they stand with quests, memories and what they hold.
-fn starts_from(
+/// What `setup` has the play of `owner` start from, a row each: who plays, and where they stand
+/// with quests, memories and what they hold.
+pub(crate) fn starts_from(
     editor: &mut Editor,
     ui: &mut Ui,
-    owner: &RunOwner,
-    (events, procedures): (&[PlayedEvent], &[std::sync::Arc<Procedure>]),
-    shared: Option<&str>,
+    (asked, owner): (&str, &RunOwner),
     setup: &mut RunSetup,
 ) {
     let Some(content) = editor.loaded() else {
         return;
     };
-    let wide = |ui: &Ui| (ui.available_width() - 8.0).max(COUNT_WIDTH);
+    let procedures = procedures_of(editor, owner.row);
     let named = NamedByPlay::of(editor, &content, owner);
-    if events.len() > 1 {
-        form::kv(ui, "Plays", |ui| {
-            let title = events.iter().find(|event| event.name == setup.event);
-            controls::combo(("play-event", &owner.label))
-                .selected_text(title.map_or("", |event| event.title.as_str()))
-                .width(wide(ui))
-                .truncate()
-                .show_ui(ui, |ui| {
-                    for event in events {
-                        ui.selectable_value(&mut setup.event, event.name.clone(), &event.title);
-                    }
-                });
-        });
-    }
-    // A skill is used by someone the scene makes for it: one who knows it. On a status's own page
-    // its bearer is picked with its preview.
-    let is_picked = match owner.row.kind {
-        SKILL_RUNNER => true,
-        STATUS_EFFECT_RUNNER => shared.is_none(),
-        _ => false,
-    };
-    if !is_picked {
-        form::kv(ui, "As", |ui| {
-            pick_whom(editor, ui, owner, &content, &mut setup.played_as);
-        });
-    }
-    let cycle = content.built::<GameSettings>().daylight.as_ref();
-    let hour_of_day = |ui: &mut Ui| {
-        let times = cycle.map_or(&[][..], |cycle| cycle.times.as_slice());
-        let holds = cycle.and_then(|cycle| cycle.time_at(setup.game_hour));
-        let o_clock = |hour: f32| format!("{hour} o'clock");
-        let said = holds.map_or(o_clock(setup.game_hour.0.floor()), |time| {
-            time.name.0.clone()
-        });
-        controls::combo(("play-hour", &owner.label))
-            .selected_text(said)
-            .width(wide(ui))
-            .truncate()
-            .show_ui(ui, |ui| {
-                for time in times {
-                    let on = holds.is_some_and(|holds| holds.name == time.name);
-                    if ui.selectable_label(on, &time.name.0).clicked() {
-                        setup.game_hour = cycle.map_or(time.from, |cycle| cycle.middle_of(time));
-                    }
-                }
-                // A game whose day has no times has its clock alone.
-                for hour in (0..24_u8).filter(|_| times.is_empty()) {
-                    let hour = f32::from(hour);
-                    let on = setup.game_hour.0.floor() == hour;
-                    if ui.selectable_label(on, o_clock(hour)).clicked() {
-                        setup.game_hour = HourOfDay(hour);
-                    }
-                }
-            });
-    };
-    if cycle.is_some() {
-        form::kv(ui, "Hour", hour_of_day);
+    // A skill is used by someone the scene makes for it: one who knows it.
+    if owner.row.kind != SKILL_RUNNER {
+        pick_whom(editor, ui, (asked, owner), &content, &mut setup.played_as);
     }
     let quests = |ui: &mut Ui| {
         let said = said_of(editor, &setup.quests, "none", |name, standing| {
             format!("{name} {}", play_word(*standing))
         });
-        several(ui, ("play-quests", &owner.label), said, wide(ui), |ui| {
-            for key in &named.quests {
-                let key = key.clone();
-                ui.horizontal(|ui| {
-                    let standing = setup.quests.get(&key).copied();
-                    let standing = standing.unwrap_or(QuestStanding::NotTaken);
-                    let mut picked = standing;
-                    for option in [
-                        QuestStanding::Active,
-                        QuestStanding::Completed,
-                        QuestStanding::Failed,
-                    ] {
-                        let on = standing == option;
-                        if ui.selectable_label(on, play_word(option)).clicked() {
-                            picked = if on { QuestStanding::NotTaken } else { option };
+        several(
+            ui,
+            ("play-quests", &owner.label),
+            said,
+            options::rest(ui),
+            |ui| {
+                for key in &named.quests {
+                    let key = key.clone();
+                    ui.horizontal(|ui| {
+                        let standing = setup.quests.get(&key).copied();
+                        let standing = standing.unwrap_or(QuestStanding::NotTaken);
+                        let mut picked = standing;
+                        for option in [
+                            QuestStanding::Active,
+                            QuestStanding::Completed,
+                            QuestStanding::Failed,
+                        ] {
+                            let on = standing == option;
+                            if ui.selectable_label(on, play_word(option)).clicked() {
+                                picked = if on { QuestStanding::NotTaken } else { option };
+                            }
                         }
-                    }
-                    ui.label(editor.name_of(&key));
-                    match picked {
-                        QuestStanding::NotTaken => setup.quests.remove(&key),
-                        picked => setup.quests.insert(key, picked),
-                    };
-                });
-            }
-        });
+                        ui.label(editor.name_of(&key));
+                        match picked {
+                            QuestStanding::NotTaken => setup.quests.remove(&key),
+                            picked => setup.quests.insert(key, picked),
+                        };
+                    });
+                }
+            },
+        );
     };
     if !named.quests.is_empty() {
         form::kv(ui, "Quests", quests);
     }
     let memories = |ui: &mut Ui| {
         let said = said_of(editor, &setup.memories, "none", |name, _| name.to_owned());
-        several(ui, ("play-memories", &owner.label), said, wide(ui), |ui| {
-            for list in &named.memories {
-                ui.label(TextRole::Band.widget_text(&list.name, ink::RUBRIC));
-                for memory in &list.memories {
-                    let key = &memory.word;
-                    ui.horizontal(|ui| {
-                        let kind = memory.holds.value_type();
-                        let set = setup.memories.get(key).cloned();
-                        let changed = memory_box(ui, (key, &memory.name), kind, set.clone());
-                        ui.label(memory.name.as_str());
-                        if let Some(value) = changed {
-                            setup.memories.insert(key.clone(), value);
-                        }
-                        let forgets = set.is_some() && controls::remove(ui, "Forget it").clicked();
-                        if forgets {
-                            setup.memories.remove(key);
-                        }
-                    });
+        several(
+            ui,
+            ("play-memories", &owner.label),
+            said,
+            options::rest(ui),
+            |ui| {
+                for list in &named.memories {
+                    ui.label(TextRole::Band.widget_text(&list.name, ink::RUBRIC));
+                    for memory in &list.memories {
+                        let key = &memory.word;
+                        ui.horizontal(|ui| {
+                            let kind = memory.holds.value_type();
+                            let set = setup.memories.get(key).cloned();
+                            let changed = memory_box(ui, (key, &memory.name), kind, set.clone());
+                            ui.label(memory.name.as_str());
+                            if let Some(value) = changed {
+                                setup.memories.insert(key.clone(), value);
+                            }
+                            let forgets =
+                                set.is_some() && controls::remove(ui, "Forget it").clicked();
+                            if forgets {
+                                setup.memories.remove(key);
+                            }
+                        });
+                    }
                 }
-            }
-        });
+            },
+        );
     };
     if !named.memories.is_empty() {
         form::kv(ui, "Memories", memories);
@@ -785,28 +680,34 @@ fn starts_from(
         let said = said_of(editor, &setup.bag, "empty", |name, count| {
             format!("{count} {name}")
         });
-        several(ui, ("play-bag", &owner.label), said, wide(ui), |ui| {
-            for key in &named.items {
-                let key = key.clone();
-                ui.horizontal(|ui| {
-                    let mut count = setup.bag.get(&key).copied().unwrap_or(0);
-                    let changed = NumberField::new(("play-bag", &key), &mut count)
-                        .range(0..=999)
-                        .width(COUNT_WIDTH)
-                        .show(ui);
-                    ui.label(editor.name_of(&key));
-                    match (changed, count) {
-                        (false, _) => {}
-                        (true, 0) => {
-                            setup.bag.remove(&key);
+        several(
+            ui,
+            ("play-bag", &owner.label),
+            said,
+            options::rest(ui),
+            |ui| {
+                for key in &named.items {
+                    let key = key.clone();
+                    ui.horizontal(|ui| {
+                        let mut count = setup.bag.get(&key).copied().unwrap_or(0);
+                        let changed = NumberField::new(("play-bag", &key), &mut count)
+                            .range(0..=999)
+                            .width(COUNT_WIDTH)
+                            .show(ui);
+                        ui.label(editor.name_of(&key));
+                        match (changed, count) {
+                            (false, _) => {}
+                            (true, 0) => {
+                                setup.bag.remove(&key);
+                            }
+                            (true, count) => {
+                                setup.bag.insert(key, count);
+                            }
                         }
-                        (true, count) => {
-                            setup.bag.insert(key, count);
-                        }
-                    }
-                });
-            }
-        });
+                    });
+                }
+            },
+        );
     };
     if !named.items.is_empty() {
         form::kv(ui, "Bag", bag);
@@ -824,7 +725,7 @@ fn starts_from(
             let pick = setup.random.get(name).copied();
             controls::combo(("play-random", &owner.label, name))
                 .selected_text(pick.map_or("by its weights".to_owned(), way))
-                .width(wide(ui))
+                .width(options::rest(ui))
                 .truncate()
                 .show_ui(ui, |ui| {
                     let mut picked = pick;
@@ -986,19 +887,6 @@ fn memory_box(
     }
 }
 
-/// `drawn`, a button of the play, told to a probe by its `label`.
-fn told(ui: &Ui, label: &'static str, drawn: egui::Response) -> egui::Response {
-    let shows = ui.is_rect_visible(drawn.rect);
-    crate::shown::player(ui.ctx(), |player| {
-        player.buttons.push(ShownPlayerButton {
-            label,
-            rect: drawn.rect,
-            shows,
-        })
-    });
-    drawn
-}
-
 /// Where whoever plays stands with a quest, in the words formulas ask it by.
 fn play_word(standing: QuestStanding) -> &'static str {
     match standing {
@@ -1018,21 +906,6 @@ fn is_ready(editor: &Editor, owner: &RunOwner) -> bool {
         area_for(content, owner).is_none_or(|(area, _)| !area::is_behind(content, area))
     };
     !project.loading() && !project.following() && project.content.as_ref().is_none_or(stands)
-}
-
-/// Plays `owner` from its start as `setup` has it, a step at a time when `stepped`.
-fn start(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup, stepped: bool) {
-    match start_run(editor, owner, setup) {
-        Ok(mut run) => {
-            run.apply_steering(setup);
-            run.set_step(stepped);
-            if run.state != StepsRunState::Unspoken {
-                run.resume();
-            }
-            editor.views.steps.run = Some(run);
-        }
-        Err(error) => editor.warn(error),
-    }
 }
 
 fn set_quest_standing(
@@ -1072,21 +945,6 @@ fn procedures_of(editor: &Editor, row: OwnerRow) -> Vec<std::sync::Arc<Procedure
         .unwrap_or_default()
 }
 
-fn sync_with_content(editor: &mut Editor) {
-    let generation = editor
-        .project
-        .as_ref()
-        .map_or(0, |project| project.content_generation);
-    let views = &mut editor.views.steps;
-    if views
-        .run
-        .as_ref()
-        .is_some_and(|run| run.generation != generation)
-    {
-        views.run = None;
-    }
-}
-
 fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<StepsRun, String> {
     let project = editor.project.as_ref().ok_or("no project")?;
     let content = project.content.clone().ok_or("the folder does not load")?;
@@ -1101,7 +959,7 @@ fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<
     };
     let day = ServerDay {
         daylight: ServerDaylight::Fixed,
-        hour: Some(setup.game_hour),
+        hour: Some(setup.hour),
     };
     let mut world = live::sandbox(&content, area_id, RUN_SEED, clock, day);
     world.insert_resource(FlowTrace::default());
@@ -1144,7 +1002,9 @@ fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<
     let world_owner = locate_owner(&mut world, owner, area_id, at)?;
     mirror::overhear(&mut world, conn);
     let talk = EventKind::of::<Interacted>().name();
-    let talked_to = world_owner.entity().filter(|_| setup.event == talk);
+    let talked_to = world_owner
+        .entity()
+        .filter(|_| setup.event.as_deref() == Some(talk));
     if talked_to.is_some() {
         // Whoever is talked to in the game has long done what it does as it appears.
         live::tick(&mut world);
@@ -1154,36 +1014,31 @@ fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<
     let mut run = StepsRun {
         of: owner.clone(),
         generation,
+        setup: setup.clone(),
+        over_for: Seconds(0.0),
         world,
         clock,
         owner: world_owner,
         subject,
         conn,
         cursor: MessageCursor::default(),
-        traced: 0,
-        visited: Vec::new(),
-        walks: Vec::new(),
+        traced: Traced::default(),
         notices: Vec::new(),
         state: StepsRunState::Running,
-        flow: None,
         inputs,
         conversation: None,
         line: 0,
         typing: None,
-        has_keys: false,
-        stepped: false,
         endless: false,
         owed: 0.0,
         mirror: WorldMirror::round(at, SHOWN_ROUND),
         area: area_id,
-        hour: setup.game_hour,
+        hour: setup.hour,
         stage: None,
         unseen: false,
     };
     run.read();
-    run.traced = run.world().resource::<FlowTrace>().steps.len();
-    run.visited.clear();
-    run.walks.clear();
+    run.traced = Traced::from_now(&run.world);
     run.notices.clear();
     if let Some(aim) = aim {
         let user = run.subject;
@@ -1201,8 +1056,8 @@ fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<
         run.state = StepsRunState::Unspoken;
         return Ok(run);
     }
-    let event =
-        EventKind::named(&setup.event).ok_or_else(|| format!("unknown event {}", setup.event))?;
+    let named = setup.event.as_deref().unwrap_or(talk);
+    let event = EventKind::named(named).ok_or_else(|| format!("unknown event {named}"))?;
     let raised_on = run.owner;
     let (attacked, defeated) = (EventKind::of::<Attacked>(), EventKind::of::<Defeated>());
     if let Some(foe) = raised_on.entity()
@@ -1231,8 +1086,9 @@ fn beside(on: &AreaReads, at: Pos<Meters>) -> Pos<Meters> {
     on.walk().nearest(aside).unwrap_or(at)
 }
 
-/// Has whoever plays stand with quests, memories and their bag as `setup` says.
-fn stand_as(world: &mut World, subject: Entity, content: &Content, setup: &RunSetup) {
+/// Has whoever plays stand with quests, memories and their bag as `setup` says, and each step that
+/// picks at random go as it does.
+pub(crate) fn stand_as(world: &mut World, subject: Entity, content: &Content, setup: &RunSetup) {
     for (key, standing) in &setup.quests {
         if let Some(quest) = content.by_path::<QuestDef>(key) {
             set_quest_standing(world, subject, content, quest, *standing);
@@ -1248,6 +1104,10 @@ fn stand_as(world: &mut World, subject: Entity, content: &Content, setup: &RunSe
         if let (Some(item), Some(mut bag)) = (item, world.get_mut::<Inventory>(subject)) {
             bag.set_count(content, item, *count);
         }
+    }
+    let mut steering = world.resource_mut::<FlowSteering>();
+    for (name, index) in &setup.random {
+        steering.random.insert(name.clone(), *index);
     }
 }
 
@@ -1398,14 +1258,14 @@ impl StepsRun {
     fn goes_on_alone(&self) -> bool {
         let waits = matches!(
             self.state,
-            StepsRunState::Waiting { .. } | StepsRunState::Paused { .. }
+            StepsRunState::Waiting { .. } | StepsRunState::Paused
         );
-        !self.stepped && (waits || (self.endless && self.state == StepsRunState::Running))
+        waits || (self.endless && self.state == StepsRunState::Running)
     }
 
     /// Whether the world it played in goes on after its end, for what it led to to be seen.
     fn lingers(&self) -> bool {
-        !self.stepped && self.state == StepsRunState::Ended
+        self.state == StepsRunState::Ended
     }
 
     /// What its world shows now, as whoever plays would see it.
@@ -1429,24 +1289,24 @@ impl StepsRun {
         on.housing_at(at.pos, Meters(0.0))
     }
 
-    /// What it says of where it stands, in a line.
-    fn said(&self) -> String {
+    /// What it says of where it stands, in a line, where there is something to say.
+    fn said(&self) -> Option<String> {
         match &self.state {
-            StepsRunState::Ended => "Played to its end".to_owned(),
             StepsRunState::Unspoken => {
-                "None of this is said: nobody can talk with someone hostile".to_owned()
+                Some("None of this is said: nobody can talk with someone hostile".to_owned())
             }
-            StepsRunState::Dialogue => String::new(),
-            _ if self.stepped => "Waits for the next Step".to_owned(),
-            StepsRunState::Waiting { left } => format!("Waits {:.1} s", left.as_secs_f64()),
-            _ => String::new(),
+            StepsRunState::Waiting { left } => Some(format!("Waits {:.1} s", left.as_secs_f64())),
+            _ => None,
         }
     }
 
     /// Lets `seconds` of the game's time pass.
-    fn pass_time(&mut self, seconds: f32) {
+    fn pass_time(&mut self, seconds: Seconds) {
+        if !self.goes_on_alone() && !self.lingers() {
+            return;
+        }
         let tick = TICK_HZ.period().as_secs_f32();
-        self.owed = (self.owed + seconds).min(MOST_OWED);
+        self.owed = (self.owed + seconds.0).min(MOST_OWED);
         while self.owed >= tick && (self.goes_on_alone() || self.lingers()) {
             self.owed -= tick;
             self.tick();
@@ -1461,78 +1321,14 @@ impl StepsRun {
         self.mirror.into = (self.owed / tick).clamp(0.0, 1.0);
     }
 
-    /// Goes one step on: to the next line of a conversation, past a wait, or to the next node.
-    fn step_on(&mut self) {
-        self.set_step(true);
-        match self.state {
-            StepsRunState::Dialogue => self.next_line(),
-            StepsRunState::Waiting { .. } => {
-                self.skip_wait();
-                self.read();
-            }
-            _ => self.go_a_node(),
-        }
-    }
-
-    /// Goes on until it comes to another node than the one it is at, or to where it waits on the
-    /// game's time or on whoever plays.
-    fn go_a_node(&mut self) {
-        let from = self.node_in(None);
-        for _ in 0..MAX_TICKS {
-            self.tick();
-            self.read();
-            let goes = matches!(
-                self.state,
-                StepsRunState::Running | StepsRunState::Stepping | StepsRunState::Paused { .. }
-            );
-            if self.node_in(None) != from || !goes {
-                break;
-            }
-        }
-    }
-
-    /// The node of the last step it came to, by where it is written: of the last in `file` where
-    /// one is named.
+    /// The node of the last step it came to, as [`Traced::node_in`] says it.
     pub(crate) fn node_in(&self, file: Option<&str>) -> Option<String> {
         let content = self.world.resource::<Content>();
-        let lowered = content.built::<LoweredOwners>().of(self.of.row);
-        let node = |step: &TraceStep| {
-            let site = lowered.iter().find_map(|lowered| site_of(lowered, step))?;
-            let here = file.is_none_or(|file| site.file == file);
-            here.then(|| does::step_at(&site.pointer(content)))
-                .flatten()
-        };
-        self.visited.iter().rev().find_map(node)
+        self.traced.node_in(content, self.of.row, file)
     }
 
-    /// How each of its flows came through the nodes of `file`.
-    pub(crate) fn walks_in(&self, file: &str) -> impl Iterator<Item = &NodeWalk> {
-        self.walks.iter().filter(move |walk| walk.file == file)
-    }
-
-    /// Takes in that it came to `step`.
-    fn walk_to(&mut self, step: &TraceStep) {
-        let content = self.world.resource::<Content>();
-        let lowered = content.built::<LoweredOwners>().of(self.of.row);
-        let site = lowered.iter().find_map(|lowered| site_of(lowered, step));
-        let Some((file, node)) = site.and_then(|site| {
-            Some((
-                site.file.clone(),
-                does::node_around(&site.pointer(content))?,
-            ))
-        }) else {
-            return;
-        };
-        let mut walks = self.walks.iter_mut();
-        match walks.find(|walk| walk.flow == step.key && walk.file == file) {
-            Some(walk) => walk.go_to(node),
-            None => self.walks.push(NodeWalk {
-                flow: step.key,
-                file,
-                at: node,
-                steps: Vec::new(),
-            }),
-        }
+    pub(crate) fn traced(&self) -> &Traced {
+        &self.traced
     }
 
     /// Whether whoever plays a skill is still on the way to using it: set out for it, or
@@ -1554,34 +1350,12 @@ impl StepsRun {
             self.line += 1;
         } else if conversation.choices.is_empty() {
             self.leave();
-            self.resume();
-        }
-    }
-
-    /// Goes on after something was done in it: a step when it is stepped, else as far as it goes.
-    fn resume(&mut self) {
-        if self.stepped {
-            self.go_a_node();
-        } else {
             self.go();
         }
     }
 
     fn world_mut(&mut self) -> &mut World {
         &mut self.world
-    }
-
-    fn apply_steering(&mut self, setup: &RunSetup) {
-        let mut steering = self.world_mut().resource_mut::<FlowSteering>();
-        steering.random.clear();
-        for (name, index) in &setup.random {
-            steering.random.insert(name.clone(), *index);
-        }
-    }
-
-    fn set_step(&mut self, step: bool) {
-        self.stepped = step;
-        self.world_mut().resource_mut::<FlowSteering>().step = step;
     }
 
     fn tick(&mut self) {
@@ -1627,30 +1401,8 @@ impl StepsRun {
         }
     }
 
-    fn skip_wait(&mut self) {
-        if let StepsRunState::Waiting { left } = self.state {
-            let jump = left + Duration::from_millis(50);
-            self.clock.now = self.clock.now.after(Seconds(jump.as_secs_f32()));
-            self.world_mut()
-                .insert_resource(TimeUpdateStrategy::ManualDuration(jump));
-            self.tick();
-            self.world_mut()
-                .insert_resource(TimeUpdateStrategy::ManualDuration(TICK_HZ.period()));
-        }
-    }
-
     fn read(&mut self) {
-        let steps: Vec<TraceStep> = {
-            let trace = self.world().resource::<FlowTrace>();
-            trace.steps[self.traced.min(trace.steps.len())..].to_vec()
-        };
-        self.traced += steps.len();
-        let owner = self.owner;
-        for step in steps.into_iter().filter(|step| step.key.owner == owner) {
-            self.flow = Some(step.key);
-            self.walk_to(&step);
-            self.visited.push(step);
-        }
+        self.traced.read(&self.world, self.of.row, self.owner);
         let notices: Vec<String> = {
             let messages = self
                 .world
@@ -1682,12 +1434,11 @@ impl StepsRun {
         }
         if self.conversation.is_none() {
             self.typing = None;
-            self.has_keys = false;
         }
         let now = self.world().resource::<bevy::time::Time>().elapsed();
         let instances = self.world().resource::<Instances>();
         let live = instances.live_flows(self.owner);
-        let pause = self.flow.and_then(|key| instances.pause_of(key));
+        let pause = self.traced.flow.and_then(|key| instances.pause_of(key));
         self.state = if self.conversation.is_some() {
             StepsRunState::Dialogue
         } else {
@@ -1696,15 +1447,91 @@ impl StepsRun {
                     left: until.saturating_sub(now),
                 },
                 Some(Pause::NextTick { .. }) => StepsRunState::Running,
-                Some(Pause::Step { .. }) => StepsRunState::Stepping,
                 Some(Pause::Dialogue) => StepsRunState::Dialogue,
-                Some(Pause::Effect { .. }) => StepsRunState::Paused {
-                    what: (self.visited.last()).map_or_else(String::new, |step| step.node.clone()),
-                },
+                Some(Pause::Effect { .. }) => StepsRunState::Paused,
                 None if live == 0 && !self.uses_skill() => StepsRunState::Ended,
                 None => StepsRunState::Running,
             }
         };
+    }
+}
+
+/// How the flows of a thing came through what it does, by the trace a world keeps of them.
+#[derive(Default)]
+pub(crate) struct Traced {
+    /// How many steps of the trace were taken in.
+    taken: usize,
+    visited: Vec<TraceStep>,
+    walks: Vec<NodeWalk>,
+    flow: Option<FlowKey>,
+}
+
+impl Traced {
+    /// Nothing yet, what `world` traced until now left out.
+    fn from_now(world: &World) -> Traced {
+        Traced {
+            taken: world.resource::<FlowTrace>().steps.len(),
+            ..Traced::default()
+        }
+    }
+
+    /// Takes in what `world` traced since of the flows of `row`, which run there as `owner`.
+    pub(crate) fn read(&mut self, world: &World, row: OwnerRow, owner: Owner) {
+        let steps = &world.resource::<FlowTrace>().steps;
+        let from = self.taken.min(steps.len());
+        self.taken = steps.len();
+        for step in steps[from..].iter().filter(|step| step.key.owner == owner) {
+            self.flow = Some(step.key);
+            self.walk_to(world.resource::<Content>(), row, step);
+            self.visited.push(step.clone());
+        }
+    }
+
+    /// The node of `row` the last step came to, by where it is written: of the last in `file`
+    /// where one is named.
+    pub(crate) fn node_in(
+        &self,
+        content: &Content,
+        row: OwnerRow,
+        file: Option<&str>,
+    ) -> Option<String> {
+        let lowered = content.built::<LoweredOwners>().of(row);
+        let node = |step: &TraceStep| {
+            let site = lowered.iter().find_map(|lowered| site_of(lowered, step))?;
+            let here = file.is_none_or(|file| site.file == file);
+            here.then(|| does::step_at(&site.pointer(content)))
+                .flatten()
+        };
+        self.visited.iter().rev().find_map(node)
+    }
+
+    /// How each of the flows came through the nodes of `file`.
+    pub(crate) fn walks_in(&self, file: &str) -> impl Iterator<Item = &NodeWalk> {
+        self.walks.iter().filter(move |walk| walk.file == file)
+    }
+
+    /// Takes in that `row` came to `step`.
+    fn walk_to(&mut self, content: &Content, row: OwnerRow, step: &TraceStep) {
+        let lowered = content.built::<LoweredOwners>().of(row);
+        let site = lowered.iter().find_map(|lowered| site_of(lowered, step));
+        let Some((file, node)) = site.and_then(|site| {
+            Some((
+                site.file.clone(),
+                does::node_around(&site.pointer(content))?,
+            ))
+        }) else {
+            return;
+        };
+        let mut walks = self.walks.iter_mut();
+        match walks.find(|walk| walk.flow == step.key && walk.file == file) {
+            Some(walk) => walk.go_to(node),
+            None => self.walks.push(NodeWalk {
+                flow: step.key,
+                file,
+                at: node,
+                steps: Vec::new(),
+            }),
+        }
     }
 }
 

@@ -2,29 +2,18 @@ use std::collections::HashMap;
 
 use super::run::{RunOwner, RunSetup, StepsRun};
 
-/// What a designer asks of the play of a thing.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PlayAsk {
-    /// Plays it, or stops it while it plays.
-    PlayOrStop,
-    Step,
-    Restart,
-}
-
 #[derive(Default)]
 pub struct StepsViews {
     pub run: Option<StepsRun>,
     setups: HashMap<RunOwner, RunSetup>,
-    asked: Option<Asked>,
+    /// The last play the game would not begin.
+    pub(super) refused: Option<RefusedPlay>,
 }
 
-struct Asked {
-    of: RunOwner,
-    ask: PlayAsk,
-    /// The pass of the window it was asked in.
-    at: u64,
-    /// The last pass the player it was asked of was drawn in.
-    seen: u64,
+/// A play the game would not begin, by what it was to begin from, and why.
+pub(super) struct RefusedPlay {
+    pub from: (RunOwner, u64, RunSetup),
+    pub why: String,
 }
 
 impl StepsViews {
@@ -36,7 +25,7 @@ impl StepsViews {
         self.run.as_mut().filter(|run| run.of == *owner)
     }
 
-    pub(crate) fn setup_of(&self, owner: &RunOwner) -> RunSetup {
+    pub(super) fn setup_of(&self, owner: &RunOwner) -> RunSetup {
         self.setups.get(owner).cloned().unwrap_or_default()
     }
 
@@ -44,50 +33,9 @@ impl StepsViews {
         self.setups.insert(owner.clone(), setup);
     }
 
-    /// Asks `ask` of the play of `owner`, in the `pass` the window is drawn in.
-    pub(crate) fn ask(&mut self, owner: &RunOwner, ask: PlayAsk, pass: u64) {
-        self.asked = Some(Asked {
-            of: owner.clone(),
-            ask,
-            at: pass,
-            seen: pass,
-        });
-    }
-
-    /// What was asked of the play of `owner` and is to be done in this `pass`, once the game is
-    /// `ready` to be played. What was asked on a page that was left since is forgotten.
-    pub(crate) fn take_asked(
-        &mut self,
-        owner: &RunOwner,
-        pass: u64,
-        ready: bool,
-    ) -> Option<PlayAsk> {
-        let asked = self.asked.as_mut().filter(|asked| asked.of == *owner)?;
-        if pass > asked.seen + 1 {
-            self.asked = None;
-            return None;
-        }
-        asked.seen = pass;
-        // What is being typed is written as its box loses the keys, a pass after the press: the
-        // play waits for that, and for the game to load with it.
-        if !ready || asked.at == pass {
-            return None;
-        }
-        self.asked.take().map(|asked| asked.ask)
-    }
-
-    /// Whether something asked of the play of `owner` is still to be done.
-    pub(crate) fn asked_of(&self, owner: &RunOwner) -> bool {
-        self.asked.as_ref().is_some_and(|asked| asked.of == *owner)
-    }
-
-    pub(crate) fn forget_asked(&mut self) {
-        self.asked = None;
-    }
-
     pub fn close(&mut self) {
         self.run = None;
         self.setups.clear();
-        self.asked = None;
+        self.refused = None;
     }
 }

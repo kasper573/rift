@@ -1,5 +1,5 @@
-//! The play of what the thing on a page does: started by a key or a press, gone through a step at
-//! a time, the node it is at lit in the script and what is said shown as the game would show it.
+//! The play of what the thing on a page does: round after round,
+//! the node it is at lit in the script and what is said shown as the game would show it.
 
 use std::collections::HashMap;
 
@@ -8,36 +8,25 @@ use engine::core::script::{Behaviour, NEXT, RoutineDef, Scripts, WrittenNode, wr
 use engine::field;
 use engine::systems::area::prop::PropDef;
 use engine::systems::item::ItemDef;
+use engine::systems::skill::SkillDef;
+use engine::systems::status::StatusEffectDef;
 use serde_json::Value;
-use ui::egui::{self, Id, Rect, Ui, Vec2};
-use ui::{controls, form, sheet, space};
+use ui::egui::{Id, Rect, Sense, Ui, Vec2};
+use ui::{form, sheet};
 
 use super::script::{node_at, node_of};
 use crate::app::Editor;
 use crate::forms::PageHeading;
-use crate::keymap::EditorKey;
 use crate::row_form::preview;
 use crate::shown;
 use crate::stage;
+use crate::views::options;
+use crate::views::stage as view_stage;
 use crate::views::steps::run::{self, NodeWalk, RunOwner, RunSetup, StepsRun};
-use crate::views::steps::session::PlayAsk;
 
-/// Where the play of a page stands: under what shows the thing, on a page that has such a
-/// preview beside it, and else as the last part of the page itself.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PlayerPlace {
-    UnderPreview,
-    EndOfPage,
-}
-
-impl PlayerPlace {
-    fn of(table: &str) -> PlayerPlace {
-        if preview::is_shown(table) || [ItemDef::TABLE, PropDef::TABLE].contains(&table) {
-            PlayerPlace::UnderPreview
-        } else {
-            PlayerPlace::EndOfPage
-        }
-    }
+/// Whether what a thing of `table` does is played in the preview beside its page.
+fn has_preview_beside(table: &str) -> bool {
+    preview::is_shown(table) || [ItemDef::TABLE, PropDef::TABLE].contains(&table)
 }
 
 /// How far a play of a thing has come, its nodes told as pointers into its file.
@@ -96,14 +85,102 @@ impl Played {
     }
 }
 
-/// What the play of the thing of `table` at `key` starts from, where it can be played.
-pub(crate) fn setup_of(editor: &Editor, ui: &Ui, table: &str, key: &str) -> Option<RunSetup> {
-    let played = Played::of(editor, ui, table, key)?;
-    Some(editor.views.steps.setup_of(played.owner()?))
+/// The rows that say what the preview of the thing of `table` at `key` shows: one of what it
+/// `shows` at rest, each by its name, or one of the things it does played out, and then what that
+/// starts from.
+pub(crate) fn rows<T: Clone + PartialEq>(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    (table, key): (&str, &str),
+    rests: &[(T, String)],
+    shows: &mut T,
+) {
+    let played = Played::of(editor, ui, table, key);
+    let Some(owner) = played.as_ref().and_then(Played::owner) else {
+        if rests.len() > 1 {
+            options::pick(ui, options::SHOWS, rests, shows);
+        }
+        return;
+    };
+    let mut setup = run::setup_of(editor, owner);
+    let rested = rests
+        .iter()
+        .map(|(rest, name)| (Shown::Rest(rest.clone()), name.clone()));
+    let events = run::events_of(editor, owner, None).into_iter();
+    let events = events.map(|event| (Shown::Event(event.name), event.title));
+    let offered: Vec<(Shown<T>, String)> = rested.chain(events).collect();
+    let mut picked = match &setup.event {
+        Some(event) => Shown::Event(event.clone()),
+        None => Shown::Rest(shows.clone()),
+    };
+    if offered.len() > 1 {
+        options::pick(ui, options::SHOWS, &offered, &mut picked);
+    }
+    match picked {
+        Shown::Rest(rest) => {
+            *shows = rest;
+            setup.event = None;
+        }
+        Shown::Event(event) => {
+            setup.event = Some(event);
+            run::starts_from(editor, ui, (AS, owner), &mut setup);
+        }
+    }
+    editor.views.steps.set_setup(owner, setup);
 }
 
-/// Draws the play of the thing of `table` at `key` over `size` where one goes on, and `at_rest`
-/// otherwise.
+/// The rows that say what the scene of the thing of `table` at `key`, which plays out all it does,
+/// starts from.
+pub(crate) fn starts(editor: &mut Editor, ui: &mut Ui, (table, key): (&str, &str)) {
+    let owner = editor
+        .loaded()
+        .and_then(|content| run::owner_row(&content, table, key, ""));
+    if let Some(owner) = owner {
+        let mut setup = run::setup_of(editor, &owner);
+        run::starts_from(editor, ui, (ON, &owner), &mut setup);
+        editor.views.steps.set_setup(&owner, setup);
+    }
+}
+
+/// What the preview of a thing that also does something shows.
+#[derive(Clone, PartialEq)]
+enum Shown<T> {
+    Rest(T),
+    Event(String),
+}
+
+const ON: &str = "On";
+const AS: &str = "As";
+
+/// Whether a thing of `table` is shown doing all it does, by a scene of its own.
+fn is_shown_doing(table: &str) -> bool {
+    [StatusEffectDef::TABLE, SkillDef::TABLE].contains(&table)
+}
+
+/// The play the preview of the thing of `table` at `key` shows in place of the thing at rest.
+fn playing(editor: &Editor, ui: &Ui, (table, key): (&str, &str)) -> Option<(RunOwner, RunSetup)> {
+    if is_shown_doing(table) {
+        return None;
+    }
+    let played = Played::of(editor, ui, table, key)?;
+    let owner = played.owner()?;
+    let setup = run::setup_of(editor, owner);
+    setup.event.is_some().then(|| (owner.clone(), setup))
+}
+
+/// Whether the thing of `table` at `key` does anything its preview could play.
+pub(crate) fn does_anything(editor: &Editor, ui: &Ui, table: &str, key: &str) -> bool {
+    let played = Played::of(editor, ui, table, key);
+    played.is_some_and(|played| played.owner().is_some())
+}
+
+/// Whether the preview of the thing of `table` at `key` shows it doing something.
+pub(crate) fn is_playing(editor: &Editor, ui: &Ui, table: &str, key: &str) -> bool {
+    playing(editor, ui, (table, key)).is_some()
+}
+
+/// Draws the play of the thing of `table` at `key` over `size` where its preview shows one, and
+/// `at_rest` otherwise.
 pub(crate) fn seen(
     editor: &mut Editor,
     ui: &mut Ui,
@@ -111,88 +188,133 @@ pub(crate) fn seen(
     size: Vec2,
     at_rest: impl FnOnce(&mut Editor, &mut Ui),
 ) {
-    let played = Played::of(editor, ui, table, key);
-    let owner = played.as_ref().and_then(Played::owner);
-    if !owner.is_some_and(|owner| stage::show_play(editor, ui, owner, size)) {
-        at_rest(editor, ui);
+    match playing(editor, ui, (table, key)) {
+        Some((owner, setup)) => play(editor, ui, key, (&owner, &setup), size),
+        None => at_rest(editor, ui),
     }
 }
 
-/// What plays the thing of `table` at `key`, drawn at `place` where the page of its kind has it
-/// there: nothing for a thing that does nothing yet. A routine is played on one of the things
-/// that share it, picked at the head of its preview.
-pub(crate) fn player(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, place: PlayerPlace) {
-    if place != PlayerPlace::of(table) {
+fn play(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    key: &str,
+    (owner, setup): (&RunOwner, &RunSetup),
+    size: Vec2,
+) {
+    let paused = editor.views.toggles.is_paused(key);
+    if let Err(why) = run::keep_on(editor, ui, (owner, setup), paused) {
+        view_stage::impossible(ui, size, &why);
+    } else if !stage::show_play(editor, ui, owner, size) {
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        view_stage::placeholder(&ui.painter_at(rect), rect, "Loading the game…");
+    }
+}
+
+/// What the play the preview of the thing at `key` shows says, under its rows, and how far it has
+/// come, told to the diagram of its script.
+pub(crate) fn words(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
+    let played = Played::of(editor, ui, table, key);
+    let Some(owner) = played.as_ref().and_then(Played::owner) else {
+        come_to(ui, key, None);
+        return;
+    };
+    if is_shown_doing(table) {
+        let to = stage::live_of(editor, owner.row).and_then(|live| {
+            let content = editor.loaded()?;
+            let at = live
+                .traced
+                .node_in(&content, owner.row, Some(&owner.file))?;
+            let walks = live.traced.walks_in(&owner.file).cloned().collect();
+            Some(PlayedTo { at, walks })
+        });
+        come_to(ui, key, to);
+        return;
+    }
+    if is_playing(editor, ui, table, key) {
+        run::words(editor, ui, owner);
+        tell(editor, ui, key, (owner, None));
+    } else {
+        come_to(ui, key, None);
+    }
+}
+
+/// Plays the thing of `table` at `key` as the last part of its page, where it does anything and its
+/// kind has no preview beside the page. A routine is played on one of the things that share it.
+pub(crate) fn at_end_of_page(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
+    if has_preview_beside(table) {
         return;
     }
     let Some(played) = Played::of(editor, ui, table, key) else {
-        ui.data_mut(|data| data.remove::<PlayedTo>(running_id(key)));
+        come_to(ui, key, None);
         return;
     };
-    if place == PlayerPlace::EndOfPage {
-        let top = ui.cursor().min;
-        sheet::section(ui, PREVIEW);
-        editor.form.headings.push(PageHeading {
-            title: PREVIEW.to_owned(),
-            rect: Rect::from_min_max(top, ui.min_rect().max),
-        });
-    }
-    if place == PlayerPlace::UnderPreview {
-        space::group(ui);
-    }
+    let top = ui.cursor().min;
+    sheet::section(ui, PREVIEW);
+    editor.form.headings.push(PageHeading {
+        title: PREVIEW.to_owned(),
+        rect: Rect::from_min_max(top, ui.min_rect().max),
+    });
     let Some(owner) = played.owner() else {
         form::hint(
             ui,
             "Nothing shares this routine yet, so there is nothing to play it on.",
         );
-        ui.data_mut(|data| data.remove::<PlayedTo>(running_id(key)));
+        come_to(ui, key, None);
         return;
     };
-    let shared = &played.shared;
-    if place == PlayerPlace::EndOfPage {
-        let wide = ui.available_width().min(WIDEST);
-        stage::show_play(editor, ui, owner, Vec2::new(wide, wide * 0.6));
-    }
+    let shared = played.shared.as_deref();
+    let events = run::events_of(editor, owner, shared).into_iter();
+    let events: Vec<(String, String)> = events.map(|event| (event.name, event.title)).collect();
+    let mut setup = run::setup_of(editor, owner);
+    let known = |event: &String| events.iter().any(|(name, _)| name == event);
+    let event = setup.event.filter(known);
+    let Some(mut event) = event.or_else(|| Some(events.first()?.0.clone())) else {
+        come_to(ui, key, None);
+        return;
+    };
+    setup.event = Some(event.clone());
+    let wide = ui.available_width().min(WIDEST);
+    play(
+        editor,
+        ui,
+        key,
+        (owner, &setup),
+        Vec2::new(wide, wide * 0.6),
+    );
+    options::play_or_pause(editor, ui, key, true);
     if shared.is_some() {
-        form::kv(ui, "On", |ui| {
-            controls::combo(("played on", key))
-                .selected_text(owner.label.as_str())
-                .show_ui(ui, |ui| {
-                    for user in &played.users {
-                        if ui.selectable_label(user == owner, &user.label).clicked() {
-                            ui.data_mut(|data| data.insert_temp(on_id(key), user.file.clone()));
-                        }
-                    }
-                });
-        });
-    }
-    if ui.input_mut(|input| EditorKey::TryIt.consume(input)) {
-        let pass = ui.ctx().cumulative_pass_nr();
-        editor.views.steps.ask(owner, PlayAsk::PlayOrStop, pass);
-        // The keys leave the box that had them, so what is typed in it is written and played.
-        if let Some(caret) = ui.memory(|memory| memory.focused()) {
-            ui.data_mut(|data| data.insert_temp(caret_id(), caret));
-            ui.memory_mut(|memory| memory.surrender_focus(caret));
+        let users: Vec<(usize, String)> = (played.users.iter().enumerate())
+            .map(|(at, user)| (at, user.label.clone()))
+            .collect();
+        let mut at = played.at;
+        options::pick(ui, ON, &users, &mut at);
+        if at != played.at {
+            let file = played.users[at].file.clone();
+            ui.data_mut(|data| data.insert_temp(on_id(key), file));
         }
     }
-    run::panel(editor, ui, owner, shared.as_deref());
-    let play = editor.views.steps.run_of(owner);
-    let talks = play.is_some_and(|play| play.conversation.is_some());
-    if !talks
-        && !editor.views.steps.asked_of(owner)
-        && let Some(caret) = ui.data(|data| data.get_temp::<Id>(caret_id()))
-    {
-        ui.data_mut(|data| data.remove::<Id>(caret_id()));
-        ui.memory_mut(|memory| memory.request_focus(caret));
+    if events.len() > 1 {
+        options::pick(ui, options::SHOWS, &events, &mut event);
     }
+    setup.event = Some(event);
+    run::starts_from(editor, ui, (AS, owner), &mut setup);
+    editor.views.steps.set_setup(owner, setup);
+    options::lights(editor, ui);
+    run::words(editor, ui, owner);
+    tell(editor, ui, key, (owner, shared));
+}
+
+/// Tells how far the play of `owner` has come through the file of the thing at `key`, or through the
+/// one `shared`.
+fn tell(editor: &Editor, ui: &Ui, key: &str, (owner, shared): (&RunOwner, Option<&str>)) {
     let laid = editor
         .project
         .as_ref()
         .and_then(|project| project.laid_json(key));
-    let file = shared.as_deref().unwrap_or(&owner.file);
-    let to = play.and_then(|play| {
+    let file = shared.unwrap_or(&owner.file);
+    let to = editor.views.steps.run_of(owner).and_then(|play| {
         let at = at_node(file, play, laid.as_deref())?;
-        let mut walks: Vec<NodeWalk> = play.walks_in(file).cloned().collect();
+        let mut walks: Vec<NodeWalk> = play.traced().walks_in(file).cloned().collect();
         // A box of several lines is come to once, whichever of them is on show.
         let last = play.node_in(Some(file))?;
         if let Some(talks) = walks.iter_mut().rfind(|walk| walk.at == last) {
@@ -200,6 +322,10 @@ pub(crate) fn player(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, p
         }
         Some(PlayedTo { at, walks })
     });
+    come_to(ui, key, to);
+}
+
+fn come_to(ui: &Ui, key: &str, to: Option<PlayedTo>) {
     let at = to.as_ref().map(|to| to.at.clone());
     shown::player(ui.ctx(), |player| player.at = at);
     ui.data_mut(|data| match to {
@@ -211,27 +337,6 @@ pub(crate) fn player(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, p
         }
     });
 }
-
-/// The player of the thing of `table` at `key` at the foot of the room beside its page, where it does
-/// anything, the rest of the room left for what shows it.
-pub(crate) fn player_at_foot(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
-    if Played::of(editor, ui, table, key).is_none() {
-        return;
-    }
-    let tallest = ui.available_height() * MOST_OF_ROOM;
-    egui::Panel::bottom("player at foot")
-        .show_separator_line(false)
-        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 6)))
-        .show(ui, |ui| {
-            let within = egui::ScrollArea::vertical().max_height(tallest);
-            within.show(ui, |ui| {
-                player(editor, ui, table, key, PlayerPlace::UnderPreview);
-            });
-        });
-}
-
-/// How much of the room beside a page its player takes at most.
-const MOST_OF_ROOM: f32 = 0.5;
 
 /// What the part of a page that plays it is called, as the room beside a page that shows its
 /// thing is.
@@ -250,10 +355,6 @@ fn running_id(key: &str) -> Id {
 }
 
 /// Where the keys were before a play took them.
-fn caret_id() -> Id {
-    Id::new("caret before a play")
-}
-
 /// The node of `file`, which says what is played, the `play` is at: that of the step it came to
 /// last, and in a conversation that of the line on show, which its box may hold with the lines
 /// said before it.

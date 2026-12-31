@@ -523,8 +523,8 @@ fn body_step(editor: &mut Editor, step: &BodyStep) {
         BodyStep::Clip { name, at } => {
             view.show_clip(name.clone());
             if let Some(at) = at {
-                view.scrub.playing = false;
                 view.scrub.playhead = *at;
+                editor.views.toggles.pause(&key);
             }
         }
         BodyStep::Item(item) => view.tried = Some(Tried::Item(item.clone())),

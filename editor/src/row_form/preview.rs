@@ -1,7 +1,4 @@
 use engine::core::content::{Content, ContentFile};
-use engine::core::geometry::Capsule;
-use engine::core::math::Offset;
-use engine::core::units::{Meters, Seconds};
 use engine::systems::GameSettings;
 use engine::systems::area::material::MaterialDef;
 use engine::systems::area::{Pictured, TerrainDef, WeatherDef};
@@ -30,41 +27,34 @@ use engine::systems::skill::{self, SkillDef};
 use engine::systems::status::StatusEffectDef;
 use strum::VariantArray;
 use ui::egui::{Ui, Vec2};
-use ui::glyph::{self, Mark};
-use ui::theme;
-use ui::{controls, form};
+use ui::space;
 
 use super::built;
-use super::grounds::{self, GroundPreview, PreviewLight};
+use super::grounds::{self, GroundPreview};
 use super::reads;
 use super::styles;
 use crate::app::Editor;
 use crate::does::run;
 use crate::forms::FormState;
-use crate::shell;
-use crate::stage::live::TARGET_REACH;
-use crate::stage::{self, PlayedAs, Scenario, Scene};
+use crate::stage::{self, Scenario, Scene};
 use crate::thumbs::ProjectImages;
-use crate::views::area::viewport::{StageClip, StandingActor};
+use crate::views::area::viewport::StageClip;
 use crate::views::character;
+use crate::views::cues::Scrub;
 use crate::views::not_shown;
+use crate::views::options as view_options;
 use crate::views::preview_face::PreviewFace;
-use crate::views::rounds::{Round, RoundTakes, Rounds};
 use crate::views::stage::{self as view_stage, StageState};
-use crate::views::steps::{self, run::StepsRun};
+use crate::views::steps::run::{self as steps, RunSetup};
 use crate::views::world;
 
 pub struct RowPreviewState {
     pub action: Action,
-    pub playing: bool,
-    round: Round,
-    takes: Option<RoundTakes>,
+    scrub: Scrub,
     /// What the preview of a skill shows of it.
     pub skill_face: PreviewFace,
     /// The turntable of each actor row shown, by the row.
     pub stages: HashMap<String, StageState>,
-    /// The light a liquid's and a terrain's previews are drawn under.
-    pub light: PreviewLight,
     /// How the previews of terrains and liquids stand.
     pub ground: GroundPreview,
     /// Which of the things made of a material its page shows.
@@ -77,23 +67,13 @@ impl Default for RowPreviewState {
     fn default() -> RowPreviewState {
         RowPreviewState {
             action: Action::Idle,
-            playing: true,
-            round: Round::default(),
-            takes: None,
+            scrub: Scrub::default(),
             skill_face: PreviewFace::Model,
             stages: HashMap::new(),
-            light: PreviewLight::default(),
             ground: GroundPreview::default(),
             made_of: None,
             show_equipment: true,
         }
-    }
-}
-
-impl RowPreviewState {
-    fn is_over(&self, rounds: Rounds) -> bool {
-        let takes = self.takes.filter(|_| self.playing);
-        takes.is_some_and(|takes| self.round.is_held_at_its_end(rounds, takes))
     }
 }
 
@@ -119,47 +99,80 @@ pub(crate) fn is_shown(table: &str) -> bool {
     )
 }
 
+/// What a preview that shows a thing's card is said to show.
+pub(crate) const ITS_CARD: &str = "its card";
+
 /// Heads the preview of a thing of `table`.
 pub(super) fn heading(editor: &mut Editor, ui: &mut Ui, table: &str) {
     if table == SkillDef::TABLE {
         editor.views.preview.skill_face.heading(ui);
     } else {
-        shell::preview_heading(ui);
+        crate::shell::preview_heading(ui);
     }
 }
 
 /// The row as the game shows it, beside its form: the actor, item or quest card it stands for, a
-/// status effect on an actor, a skill used over and over.
+/// status effect on an actor, a skill used over and over. What it is shown by stands under it.
 pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
-    let size = actor_stage_size(ui);
+    let size = view_options::stage_size(ui);
     run::seen(editor, ui, (table, key), size, |editor, ui| {
         at_rest(editor, ui, table, key);
     });
-    if table == StatusEffectDef::TABLE {
-        pick_bearer(editor, ui, key);
+    options(editor, ui, table, key);
+    run::words(editor, ui, table, key);
+}
+
+/// The options under the preview of the thing at `key`. What lands and air are made of, and what is
+/// built, have theirs with their stage.
+fn options(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
+    let of = (table, key);
+    match table {
+        NpcDef::TABLE | ClassDef::TABLE | TestCharacterDef::TABLE => {
+            let motions: Vec<(Action, String)> = (Action::VARIANTS.iter())
+                .map(|action| (*action, action.as_ref().to_owned()))
+                .collect();
+            view_options::play_or_pause(editor, ui, key, true);
+            let mut action = editor.views.preview.action;
+            run::rows(editor, ui, of, &motions, &mut action);
+            let state = &mut editor.views.preview;
+            if state.action != action {
+                state.action = action;
+                state.scrub.restart();
+            }
+            if table == TestCharacterDef::TABLE {
+                view_options::tick(ui, "Equipment", &mut state.show_equipment);
+            }
+        }
+        QuestDef::TABLE => {
+            if run::does_anything(editor, ui, of.0, key) {
+                let plays = !is_card(editor, ui, of);
+                view_options::play_or_pause(editor, ui, key, plays);
+            }
+            run::rows(editor, ui, of, &[((), ITS_CARD.to_owned())], &mut ());
+        }
+        SkillDef::TABLE if is_card(editor, ui, of) => return,
+        StatusEffectDef::TABLE | SkillDef::TABLE => {
+            view_options::play_or_pause(editor, ui, key, true);
+            run::starts(editor, ui, of);
+        }
+        _ => return,
+    }
+    if !is_card(editor, ui, of) {
+        view_options::lights(editor, ui);
+    }
+    if table == TestCharacterDef::TABLE {
+        space::group(ui);
+        character::preview_extras(editor, ui, key);
     }
 }
 
-/// Picks who bears the status at `key`, in its preview and where it is played.
-fn pick_bearer(editor: &mut Editor, ui: &mut Ui, key: &str) {
-    let Some(content) = editor.loaded() else {
-        return;
-    };
-    let Some(owner) = steps::run::owner_row(&content, StatusEffectDef::TABLE, key, "") else {
-        return;
-    };
-    let mut setup = editor.views.steps.setup_of(&owner);
-    let playing = editor
-        .views
-        .steps
-        .run_of(&owner)
-        .is_some_and(StepsRun::plays);
-    ui.add_enabled_ui(!playing, |ui| {
-        form::kv(ui, "On", |ui| {
-            steps::run::pick_whom(editor, ui, &owner, &content, &mut setup.played_as);
-        });
-    });
-    editor.views.steps.set_setup(&owner, setup);
+/// Whether the preview of the thing of `table` at `key` shows its card.
+fn is_card(editor: &Editor, ui: &Ui, (table, key): (&str, &str)) -> bool {
+    match table {
+        QuestDef::TABLE => !run::is_playing(editor, ui, table, key),
+        SkillDef::TABLE => editor.views.preview.skill_face == PreviewFace::Card,
+        _ => false,
+    }
 }
 
 /// What players will read of the thing at `key`, where the game words any of it from what it does.
@@ -197,82 +210,42 @@ fn at_rest(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         _ => {}
     }
     draw_preview(editor, ui, table, key);
-    if table == TestCharacterDef::TABLE {
-        character::preview_extras(editor, ui, key);
-    }
-    if matches!(table, NpcDef::TABLE | ClassDef::TABLE | BodyDef::TABLE) {
-        ui.horizontal(|ui| {
-            let rounds = editor.views.toggles.rounds;
-            let state = &mut editor.views.preview;
-            let was = state.action;
-            controls::combo("preview-action")
-                .selected_text(state.action.as_ref())
-                .width(80.0)
-                .show_ui(ui, |ui| {
-                    for &action in Action::VARIANTS {
-                        ui.selectable_value(&mut state.action, action, action.as_ref());
-                    }
-                });
-            if state.action != was {
-                state.round = Round::default();
-            }
-            let over = state.is_over(rounds);
-            let (mark, word) = if state.playing && !over {
-                (Mark::Pause, "Pause")
-            } else {
-                (Mark::Play, "Play")
-            };
-            if glyph::button(ui, mark, 14.0, theme::TEXT, word).clicked() {
-                state.playing = !state.playing || over;
-                if over {
-                    state.round.begin(Seconds(0.0));
-                }
-            }
-            if Motion::Action(state.action).once() {
-                editor.views.toggles.rounds.options(ui);
-            }
-        });
-        if editor.views.preview.playing {
-            ui.ctx().request_repaint();
-        }
-    }
 }
 
 /// A status effect on one actor of the designer's choosing, put on, held and taken off over and
 /// over in a game world that plays it out for real.
 fn show_status(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(content) = editor.loaded() else {
-        let size = crate::stage::size(ui);
+        let size = crate::views::options::stage_size(ui);
         not_shown(editor, ui, key, size);
         return;
     };
     let Some(effect) = content.by_path::<StatusEffectDef>(key) else {
-        let size = crate::stage::size(ui);
+        let size = crate::views::options::stage_size(ui);
         not_shown(editor, ui, key, size);
         return;
     };
-    let owner = steps::run::owner_row(&content, StatusEffectDef::TABLE, key, "");
-    let setup = owner.map(|owner| editor.views.steps.setup_of(&owner));
-    let setup = setup.unwrap_or_default();
-    let scenario = Scenario::Status {
-        bearer: setup.played_as,
-        effect,
-    };
-    let scene = Scene::Live(scenario, Some(setup.game_hour));
-    stage::show(editor, ui, &format!("status_effect/{key}"), scene);
-    ui.horizontal(|ui| editor.views.toggles.rounds.options(ui));
+    let setup = setup_of(editor, &content, StatusEffectDef::TABLE, key);
+    let scene = Scene::Live(Scenario::Status { effect, setup });
+    stage::show(editor, ui, (&format!("status_effect/{key}"), key), scene);
+}
+
+/// What the scene of the thing at `key` starts from, as its page has it set.
+fn setup_of(editor: &Editor, content: &Content, table: &str, key: &str) -> RunSetup {
+    let owner = steps::owner_row(content, table, key, "");
+    owner.map_or_else(RunSetup::default, |owner| steps::setup_of(editor, &owner))
 }
 
 /// A skill as its card, or used on a loop by a character set up to use it, at whatever it targets,
 /// in a game world that plays each use out for real.
 fn show_skill(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(content) = editor.loaded() else {
-        let size = crate::stage::size(ui);
+        let size = crate::views::options::stage_size(ui);
         not_shown(editor, ui, key, size);
         return;
     };
     let Some(skill) = content.by_path::<SkillDef>(key) else {
-        let size = crate::stage::size(ui);
+        let size = crate::views::options::stage_size(ui);
         not_shown(editor, ui, key, size);
         return;
     };
@@ -288,13 +261,9 @@ fn show_skill(editor: &mut Editor, ui: &mut Ui, key: &str) {
             });
         }
         PreviewFace::Model => {
-            let setup = run::setup_of(editor, ui, SkillDef::TABLE, key);
-            let hour = setup.map(|setup| setup.game_hour);
-            let scene = Scene::Live(Scenario::Skill { skill }, hour);
-            stage::show(editor, ui, &format!("skill/{key}"), scene);
-            if !skill.is_passive(&content) {
-                ui.horizontal(|ui| editor.views.toggles.rounds.options(ui));
-            }
+            let setup = setup_of(editor, &content, SkillDef::TABLE, key);
+            let scene = Scene::Live(Scenario::Skill { skill, setup });
+            stage::show(editor, ui, (&format!("skill/{key}"), key), scene);
         }
     }
 }
@@ -313,15 +282,14 @@ fn draw_preview(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         });
         return;
     }
-    let setup = run::setup_of(editor, ui, table, key);
     let show_equipment = editor.views.preview.show_equipment;
     let Some(dressed) = dressed_as(&content, table, key, show_equipment) else {
-        let size = actor_stage_size(ui);
+        let size = view_options::stage_size(ui);
         not_shown(editor, ui, key, size);
         return;
     };
     let Some(model) = ActorModel::loaded(&content, dressed.appearance.body) else {
-        let size = actor_stage_size(ui);
+        let size = view_options::stage_size(ui);
         not_shown(editor, ui, key, size);
         return;
     };
@@ -329,49 +297,27 @@ fn draw_preview(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     let motion = Motion::Action(editor.views.preview.action);
     let resolved = model.resolve(stance, &motion, BodyPose::Idle, 0);
     let clip = Some(StageClip::played(model.rig(), resolved.played));
-    let rounds = editor.views.toggles.rounds;
-    let state = &mut editor.views.preview;
-    let held = if motion.once() {
-        let takes = RoundTakes::just(resolved.length);
-        state.takes = Some(takes);
-        if state.playing {
-            let dt = Seconds(ui.input(|input| input.stable_dt));
-            state.round.advance(rounds, takes, dt);
-        }
-        Some(state.round.within(takes.lasts))
+    let paused = editor.views.toggles.is_paused(key);
+    let scrub = &mut editor.views.preview.scrub;
+    let length = resolved.length.millis();
+    if paused {
+        scrub.stand();
     } else {
-        state.takes = None;
-        (!state.playing).then_some(Seconds(0.0))
-    };
+        scrub.advance(ui, length, motion.once());
+    }
+    let held = Some(scrub.playhead.seconds());
+    let crossed = scrub.crossed(resolved.cues, length);
     let props = view_stage::props(&content, model, model.hands(), &dressed.hands);
-    let beside = match setup.as_ref().map(|setup| &setup.played_as) {
-        Some(PlayedAs::TestCharacter(key)) => {
-            dressed_as(&content, TestCharacterDef::TABLE, key, true)
-        }
-        _ => None,
-    };
-    let view_key = match beside {
-        Some(_) => format!("preview:{table}/{key} with someone"),
-        None => format!("preview:{table}/{key}"),
-    };
+    let view_key = format!("preview:{table}/{key}");
     let mut state = editor
         .views
         .preview
         .stages
         .remove(&view_key)
         .unwrap_or_else(|| {
-            let of_it = dressed.appearance.hitbox(&content).0;
-            let Some(beside) = &beside else {
-                return StageState::framing_body(of_it, model.hovers());
-            };
-            let of_them = beside.appearance.hitbox(&content).0;
-            let both = Capsule {
-                radius: Meters(TARGET_REACH / 2.0 + of_it.radius.0.max(of_them.radius.0)),
-                height: Meters(of_it.height.0.max(of_them.height.0)),
-            };
-            StageState::framing_body(both, model.hovers())
+            StageState::framing_body(dressed.appearance.hitbox(&content).0, model.hovers())
         });
-    let size = actor_stage_size(ui);
+    let size = view_options::stage_size(ui);
     let turntable = view_stage::turntable(editor, ui, &view_key, size, &mut state, Pictured::Stage);
     editor.views.preview.stages.insert(view_key, state);
     let Some(turntable) = turntable else {
@@ -385,25 +331,10 @@ fn draw_preview(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         );
     }
     let look = (&dressed.appearance, &dressed.worn);
-    let mut standing = view_stage::standing(&content, look, clip, held, Vec::new(), props);
-    let mut cast = Vec::new();
-    if let Some(mut other) = beside.and_then(|beside| beside.idling(&content)) {
-        standing.place.at += Offset::new(-TARGET_REACH / 2.0, 0.0);
-        other.place.at += Offset::new(TARGET_REACH / 2.0, 0.0);
-        cast.push(other);
-    }
-    cast.push(standing);
-    let lit = view_stage::StageLight {
-        hour: setup.map(|setup| setup.game_hour),
-        ..view_stage::StageLight::default()
-    };
-    turntable.stand(editor, ui, cast, lit);
-}
-
-/// How large the stage of an actor is in `ui`.
-fn actor_stage_size(ui: &Ui) -> Vec2 {
-    let width = ui.available_width();
-    Vec2::new(width, width * 1.1)
+    let standing = view_stage::standing(&content, look, clip, held, crossed, props);
+    let lit = view_options::light(editor, turntable.canvas.area());
+    turntable.stand(editor, ui, vec![standing], lit);
+    ui.ctx().request_repaint();
 }
 
 /// Draws a card finished in `material` on the stage the game shows cards on.
@@ -434,26 +365,6 @@ struct Dressed {
     worn: BTreeMap<EquipmentSlot, ItemId>,
     hands: BTreeMap<HandIndex, ItemId>,
     plate: Option<PlateLabel>,
-}
-
-impl Dressed {
-    /// It standing idle in the middle of a stage, holding what it holds.
-    fn idling(&self, content: &Content) -> Option<StandingActor> {
-        let model = ActorModel::loaded(content, self.appearance.body)?;
-        let stance = stance::of_hands(content, &self.hands);
-        let idle = model.standing_clip(stance, &Motion::Action(Action::Idle), BodyPose::Idle);
-        let clip = Some(StageClip::played(model.rig(), idle));
-        let props = view_stage::props(content, model, model.hands(), &self.hands);
-        let look = (&self.appearance, &self.worn);
-        Some(view_stage::standing(
-            content,
-            look,
-            clip,
-            None,
-            Vec::new(),
-            props,
-        ))
-    }
 }
 
 /// A new character of `class` as it starts: in the class's look, its starting items on.

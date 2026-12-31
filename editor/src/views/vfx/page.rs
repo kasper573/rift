@@ -52,8 +52,6 @@ pub struct EffectView {
     /// Where in the effect the preview is.
     pub playhead: Seconds,
     pub(super) round: Round,
-    /// Whether the preview is held at the playhead.
-    pub held: bool,
     /// The values that change over time whose keys are shown.
     pub curves: HashSet<String>,
     renaming: bool,
@@ -73,19 +71,10 @@ enum Chosen {
 }
 
 impl EffectView {
-    /// Holds the preview at `at`.
+    /// Has the preview go on from `at`.
     pub fn seek(&mut self, at: Seconds) {
         self.playhead = at;
-        self.held = true;
-    }
-
-    pub(super) fn turn(&mut self, over: bool) {
-        if over {
-            self.round.begin(Seconds(0.0));
-        } else if self.held {
-            self.round.begin(self.playhead);
-        }
-        self.held = !self.held && !over;
+        self.round.begin(at);
     }
 }
 

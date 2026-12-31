@@ -17,6 +17,7 @@ use ui::{chip, face, space, theme};
 use crate::app::Editor;
 use crate::names::in_words;
 use crate::views::not_shown;
+use crate::views::options;
 use crate::views::stage::{self, StageState};
 
 /// The worn page's stage, framed for the bodies it first shows.
@@ -25,14 +26,12 @@ pub struct WornView {
     pub stage: Option<StageState>,
 }
 
-pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
+pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, size: Vec2) {
     let Some(content) = editor.loaded() else {
-        let size = crate::stage::size(ui);
         not_shown(editor, ui, key, size);
         return;
     };
     let Some(item) = content.by_path::<ItemDef>(key) else {
-        let size = crate::stage::size(ui);
         not_shown(editor, ui, key, size);
         return;
     };
@@ -40,26 +39,30 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         return;
     };
     if looks.is_empty() {
-        let size = crate::stage::size(ui);
         stage::impossible(ui, size, "It has no look for any body.");
         return;
     }
     let bodies = shown_on(&content, looks);
     if bodies.is_empty() {
-        let size = crate::stage::size(ui);
         stage::impossible(ui, size, "No body it has a look for can be worn on.");
         return;
     }
-    stand(editor, ui, key, &content, &bodies, item);
-    space::group(ui);
-    egui::ScrollArea::vertical()
-        .id_salt(("worn", key))
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            for look in looks {
-                laid(ui, &content, look);
-            }
-        });
+    stand(editor, ui, (key, size), &content, &bodies, item);
+}
+
+/// What each of the item's looks lays over a body, under the stage that shows them.
+pub fn laid_over(editor: &Editor, ui: &mut Ui, key: &str) {
+    let Some(content) = editor.loaded() else {
+        return;
+    };
+    let item = content.by_path::<ItemDef>(key);
+    let wear = item.and_then(|item| item.get(&content).wear(&content));
+    if let Some(Wear::Worn { looks, .. }) = wear {
+        space::group(ui);
+        for look in looks {
+            laid(ui, &content, look);
+        }
+    }
 }
 
 /// The bodies `looks` have for, and those based on them that no look is for.
@@ -78,7 +81,7 @@ fn shown_on(content: &Content, looks: &[LookDef]) -> Vec<BodyId> {
 fn stand(
     editor: &mut Editor,
     ui: &mut Ui,
-    key: &str,
+    (key, size): (&str, Vec2),
     content: &Content,
     bodies: &[BodyId],
     item: ItemId,
@@ -93,10 +96,6 @@ fn stand(
         .map(|model| model.hitbox().height.0)
         .fold(1.0, f64::max);
     let across = apart * bodies.len() as f64;
-    let size = Vec2::new(
-        ui.available_width(),
-        (ui.available_height() * 0.62).max(200.0),
-    );
     let mut state = editor
         .views
         .item
@@ -143,7 +142,8 @@ fn stand(
         stands
     });
     let cast = cast.collect();
-    turntable.stand(editor, ui, cast, stage::StageLight::default());
+    let lit = options::light(editor, turntable.canvas.area());
+    turntable.stand(editor, ui, cast, lit);
 }
 
 /// What the look lays over a body: each piece with what it covers and hides, and the colours it

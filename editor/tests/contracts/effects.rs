@@ -3,6 +3,7 @@
 use editor::app::Editor;
 use editor::tabs::EditorPage;
 use engine::core::content::fields_file;
+use engine::core::units::Seconds;
 use engine::core::vfx::Stage;
 use serde_json::{Value, json};
 use testkit::{Game, path};
@@ -164,28 +165,25 @@ fn a_mistake_in_a_shader_stays_as_it_is_typed_and_the_game_keeps_the_last_that_c
 }
 
 #[test]
-fn an_effect_that_does_not_loop_is_played_once_and_again_when_asked() {
+fn an_effect_plays_over_and_over_until_it_is_paused() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = arc().edit("effect", "arc", |arc| arc["lasts"] = json!(0.5));
     let mut editor = support::open(game, &scratch);
-    let mut page = TallPage::of(
-        &mut editor,
-        EditorPage::for_row("effect", &path("effect", "arc")),
-    );
-    let frames = |page: &mut TallPage, editor: &mut Editor| {
-        for _ in 0..50 {
+    let key = path("effect", "arc");
+    let mut page = TallPage::of(&mut editor, EditorPage::for_row("effect", &key));
+    let at = |editor: &Editor| editor.views.vfx.pages[&key].playhead;
+    let seen = |page: &mut TallPage, editor: &mut Editor| {
+        let moments = (0..200).map(|_| {
             page.run(editor, Vec::new());
-        }
+            at(editor)
+        });
+        moments.collect::<Vec<Seconds>>()
     };
-    frames(&mut page, &mut editor);
-    assert!(
-        page.drawn.rect("Stop").is_some(),
-        "it loops: {:?}",
-        page.drawn
-    );
-    page.click_on(&mut editor, "Loop");
-    frames(&mut page, &mut editor);
-    assert!(page.drawn.rect("Play").is_some(), "over: {:?}", page.drawn);
+    let begun_again = |seen: &[Seconds]| seen.windows(2).filter(|two| two[1] < two[0]).count();
+    assert!(begun_again(&seen(&mut page, &mut editor)) > 1);
+    page.click_on(&mut editor, "Pause");
+    let stood = seen(&mut page, &mut editor);
+    assert!(stood.iter().all(|at| *at == stood[0]), "{stood:?}");
     page.click_on(&mut editor, "Play");
-    assert!(page.drawn.rect("Stop").is_some(), "again: {:?}", page.drawn);
+    assert!(begun_again(&seen(&mut page, &mut editor)) > 1);
 }

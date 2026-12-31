@@ -12,6 +12,7 @@ pub mod look_paste;
 pub(crate) mod memories;
 pub mod navigation;
 pub mod npc;
+pub(crate) mod options;
 pub(crate) mod own_row;
 pub mod preview_face;
 pub mod prop;
@@ -134,7 +135,7 @@ pub(crate) fn read_beside<Row: ContentFile>(
                 .inner_margin(crate::widgets::VIEW_PADDING)
                 .show(ui, |ui| {
                     if only_lacks(&errors) {
-                        let size = crate::stage::size(ui);
+                        let size = crate::views::options::stage_size(ui);
                         not_shown(editor, ui, key, size);
                     } else {
                         crate::widgets::unreadable(editor, ui, key);

@@ -18,11 +18,12 @@ use engine::core::units::{Meters, Radians};
 use engine::systems::area::Pictured;
 use engine::systems::area::prop::{EffectPoint, Footprint, PropDef};
 use engine::systems::player;
-use ui::egui::{self, Ui};
-use ui::{chip, field, space, words};
+use ui::egui::Ui;
+use ui::{chip, field, panel, space, words};
 
 use super::area::camera::OrbitCamera;
-use super::stage::{self, StageState, StageToggle};
+use super::options;
+use super::stage::{self, StageState};
 use crate::app::Editor;
 use crate::does::run;
 use crate::import::model::{Face, Fit, Model};
@@ -78,32 +79,26 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         return;
     };
     ensure_view(editor, key);
-    egui::Frame::new()
-        .inner_margin(crate::widgets::VIEW_PADDING)
-        .show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
-            shell::preview_heading(ui);
-            run::player_at_foot(editor, ui, PropDef::TABLE, key);
-            let height = ui.available_height();
-            let turntable = egui::Vec2::new(ui.available_width(), (height * 0.55).max(120.0));
-            run::seen(
-                editor,
-                ui,
-                (PropDef::TABLE, key),
-                turntable,
-                |editor, ui| {
-                    turntable::show(editor, ui, key, &row, turntable);
-                },
-            );
-            stage::bar(
-                ui,
-                &mut editor.views.toggles,
-                &[StageToggle::Turning, StageToggle::Person],
-                |_| {},
-            );
-            space::group(ui);
-            footprint::show(editor, ui, key, &row, ui.available_size());
+    panel::scrolled(ui, |ui| {
+        shell::preview_heading(ui);
+        let of = (PropDef::TABLE, key);
+        let size = options::stage_size(ui);
+        run::seen(editor, ui, of, size, |editor, ui| {
+            turntable::show(editor, ui, key, &row, size);
         });
+        let playing = run::is_playing(editor, ui, of.0, key);
+        if run::does_anything(editor, ui, of.0, key) {
+            options::play_or_pause(editor, ui, key, playing);
+        }
+        run::rows(editor, ui, of, &[((), "the prop".to_owned())], &mut ());
+        if !playing {
+            options::tick(ui, "A person", &mut editor.views.toggles.person);
+        }
+        options::lights(editor, ui);
+        run::words(editor, ui, of.0, key);
+        space::group(ui);
+        footprint::show(editor, ui, key, &row, size);
+    });
     editor.foot.left.push(footprint::describe(&row.footprint));
     editor.foot.left.push(
         "right drag turns · wheel zooms · drag the handles from above, and the point of an effect \
@@ -118,11 +113,7 @@ pub fn ensure_view(editor: &mut Editor, key: &str) {
     if editor.views.prop.views.contains(key) {
         return;
     }
-    // The camera looks at the foot, so all of the model is seen from as far off as its farthest
-    // corner asks for.
-    let radius =
-        model_bounds(editor, key).map_or(1.0, |(min, max)| min.abs().max(max.abs()).length());
-    let stage = StageState::framing(f64::from(radius));
+    let stage = StageState::framing(reach_of(editor, key));
     let mut top = OrbitCamera {
         yaw: Radians(0.0),
         ..stage.camera
@@ -140,6 +131,15 @@ pub fn ensure_view(editor: &mut Editor, key: &str) {
             geometry: None,
         },
     );
+}
+
+/// How far from its foot the farthest corner of the prop at `key` is: the camera looks at the foot,
+/// so all of the model is seen from as far off as that asks for.
+fn reach_of(editor: &mut Editor, key: &str) -> f64 {
+    let bounds = model_bounds(editor, key);
+    bounds.map_or(1.0, |(min, max)| {
+        f64::from(min.abs().max(max.abs()).length())
+    })
 }
 
 /// Fits the outline of the prop at `key` round its model's base.

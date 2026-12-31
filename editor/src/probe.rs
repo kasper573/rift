@@ -24,17 +24,17 @@ use engine::systems::probe::{
     EditorMenuEntry, EditorMenuRow, EditorMenuSection, EditorModelCard, EditorModelChange,
     EditorModelChoice, EditorModelFile, EditorModelFiles, EditorModelSaid, EditorMoment,
     EditorNaming, EditorNarrowing, EditorPasteAnswer, EditorPastedName, EditorPicker,
-    EditorPickerRow, EditorPlace, EditorPlayerButton, EditorPreview, EditorPreviewRun,
-    EditorPreviewWay, EditorProblem, EditorRegionShown, EditorScenery, EditorScript,
-    EditorScriptDot, EditorScriptNode, EditorScriptValue, EditorScriptWire, EditorSearch,
-    EditorSearchAnswer, EditorSearchBox, EditorSearchGroup, EditorSeveral, EditorSheetLine,
-    EditorShelf, EditorSkillNode, EditorSkillTree, EditorSnapshot, EditorSounding, EditorSpell,
-    EditorSpellArrow, EditorSpells, EditorStage, EditorStageGlance, EditorStageMark,
-    EditorStagePin, EditorStrip, EditorStripControl, EditorStripMark, EditorTab, EditorTable,
-    EditorTableCell, EditorTableColumn, EditorTableFilter, EditorTableRow, EditorTalkLine,
-    EditorThing, EditorTimeline, EditorTimelineBar, EditorTimelineKey, EditorTimelineRow,
-    EditorTimelineSpan, EditorTree, EditorTreeRow, EditorTrees, EditorTryThis, EditorWrongStretch,
-    FrameSamples, ProbeGlance, ProbeInput, ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
+    EditorPickerRow, EditorPlace, EditorPreview, EditorPreviewRun, EditorPreviewWay, EditorProblem,
+    EditorRegionShown, EditorScenery, EditorScript, EditorScriptDot, EditorScriptNode,
+    EditorScriptValue, EditorScriptWire, EditorSearch, EditorSearchAnswer, EditorSearchBox,
+    EditorSearchGroup, EditorSeveral, EditorSheetLine, EditorShelf, EditorSkillNode,
+    EditorSkillTree, EditorSnapshot, EditorSounding, EditorSpell, EditorSpellArrow, EditorSpells,
+    EditorStage, EditorStageGlance, EditorStageMark, EditorStagePin, EditorStrip,
+    EditorStripControl, EditorStripMark, EditorTab, EditorTable, EditorTableCell,
+    EditorTableColumn, EditorTableFilter, EditorTableRow, EditorTalkLine, EditorThing,
+    EditorTimeline, EditorTimelineBar, EditorTimelineKey, EditorTimelineRow, EditorTimelineSpan,
+    EditorTree, EditorTreeRow, EditorTrees, EditorTryThis, EditorWrongStretch, FrameSamples,
+    ProbeGlance, ProbeInput, ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
 };
 use ui::egui::{self, accesskit};
 
@@ -358,15 +358,6 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
             })
             .collect(),
         player: shown.player.map(|player| EditorBehaviourPlayer {
-            buttons: player
-                .buttons
-                .iter()
-                .map(|button| EditorPlayerButton {
-                    label: button.label.to_owned(),
-                    rect: at(button.rect),
-                    shows: button.shows,
-                })
-                .collect(),
             at: player.at,
             conversation: player.conversation.map(|conversation| EditorConversation {
                 speaker: conversation.speaker,
@@ -510,7 +501,6 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
             run: preview.run.map(|run| EditorPreviewRun {
                 said: run.said,
                 running: run.running,
-                button: at(run.button),
                 way: run.way.map(|way| EditorPreviewWay {
                     name: way.name,
                     rect: at(way.rect),
@@ -796,7 +786,6 @@ fn editor_strip(ctx: &egui::Context, strip: ShownStrip) -> EditorStrip {
         rect: gui::zoomed_window_rect(ctx, strip.rect),
         clip: strip.clip,
         lasts: strip.lasts,
-        playing: strip.playing,
         playhead: moment(strip.playhead.0, strip.playhead.1),
         marks: (strip.marks.into_iter())
             .map(|mark| EditorStripMark {

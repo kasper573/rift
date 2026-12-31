@@ -84,10 +84,6 @@ fn each_edit_of_the_bodys_view_lands_in_its_file() {
         moved > Millis(100.0) && (after.marks[0].at.x - there.x).abs() < 10.0,
         "a mark comes along with the pointer that pressed it: {moved:?}"
     );
-    assert_eq!(
-        after.playing, before.playing,
-        "and the playhead is not taken"
-    );
 
     for (moves, by) in [
         ("Hitbox height", egui::vec2(0.0, -40.0)),

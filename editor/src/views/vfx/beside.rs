@@ -87,7 +87,7 @@ fn play(editor: &mut Editor, ui: &mut Ui, playing: &mut Playing) {
         Some((content, effect))
     });
     let Some((content, effect)) = found else {
-        let size = crate::stage::size(ui);
+        let size = crate::views::options::stage_size(ui);
         not_shown(editor, ui, &playing.effect, size);
         return;
     };
@@ -103,9 +103,7 @@ fn play(editor: &mut Editor, ui: &mut Ui, playing: &mut Playing) {
         ends: def.ends(),
     };
     let dt = Seconds(ui.input(|input| input.stable_dt));
-    playing
-        .round
-        .advance(editor.views.toggles.rounds, takes, dt);
+    playing.round.advance(takes, dt);
     posed.vfx = Some(PosedVfx {
         effect,
         preview: VfxPreview::default(),
@@ -113,12 +111,11 @@ fn play(editor: &mut Editor, ui: &mut Ui, playing: &mut Playing) {
         inside: def.on_actors_inside,
         params: VfxParams::default(),
         at: playing.round.age,
-        round: playing.round.apart().map(|number| EffectRound {
-            number,
+        round: Some(EffectRound {
+            number: playing.round.number,
             ends: takes.ends,
         }),
     });
     let stage = format!("played beside/{}", playing.effect);
     stage::show_seen_from(editor, ui, &stage, posed, on.camera());
-    ui.horizontal(|ui| editor.views.toggles.rounds.options(ui));
 }

@@ -61,7 +61,6 @@ pub struct FlowId(u64);
 pub enum Pause {
     Wait { until: Duration },
     NextTick { tick: u64 },
-    Step { tick: u64 },
     Dialogue,
     Effect { keeps_box: bool },
 }
@@ -730,7 +729,7 @@ fn wake_due(world: &World, flows: &mut SlotMap<FlowSlot, Option<Box<Flow>>>, clo
     for flow in flows.values_mut().flatten() {
         let due = match flow.pause {
             Some(Pause::Wait { until }) => until <= clock.now,
-            Some(Pause::NextTick { tick }) | Some(Pause::Step { tick }) => tick <= clock.tick,
+            Some(Pause::NextTick { tick }) => tick <= clock.tick,
             _ => false,
         };
         if !due {
@@ -755,7 +754,6 @@ fn wake_due(world: &World, flows: &mut SlotMap<FlowSlot, Option<Box<Flow>>>, clo
                 let next = *next;
                 top.go_to(next);
             }
-            (_, Some(Pause::Step { .. })) => {}
             _ => continue,
         }
         // A wait that an owner slept through ended long ago; the flow goes on no earlier than
@@ -887,16 +885,12 @@ enum Stopped {
 /// How the tools steer a run, as of its start.
 #[derive(Clone, Copy, Default)]
 struct Steering {
-    step: bool,
     tracing: bool,
 }
 
 impl Steering {
     fn of(world: &World) -> Steering {
         Steering {
-            step: world
-                .get_resource::<FlowSteering>()
-                .is_some_and(|steering| steering.step),
             tracing: world.contains_resource::<FlowTrace>(),
         }
     }
@@ -1055,17 +1049,6 @@ fn read_ahead(
         match outcome {
             StepOutcome::Next(next) => {
                 frame.go_to(next);
-                if steering.step && next.is_some() {
-                    if let Some(cx) = cx.take() {
-                        cx_back(flow, cx);
-                    }
-                    return pause_at(
-                        flow,
-                        Pause::Step {
-                            tick: clock.tick + 1,
-                        },
-                    );
-                }
             }
             StepOutcome::Pause(pause) => {
                 if let Some(cx) = cx.take() {
@@ -1215,7 +1198,7 @@ fn write_on(
         .and_then(Option::take)
         .expect("a flow read ahead stands in its slot");
     let stopped = loop {
-        if let Some(pause) = write_step(world, key, &mut flow, clock, steering) {
+        if let Some(pause) = write_step(world, key, &mut flow, steering) {
             break pause_at(&mut flow, pause);
         }
         let mut trace = Vec::new();
@@ -1250,7 +1233,6 @@ fn write_step(
     world: &mut World,
     key: FlowKey,
     flow: &mut Flow,
-    clock: TickClock,
     steering: Steering,
 ) -> Option<Pause> {
     let kept_by = {
@@ -1397,9 +1379,7 @@ fn write_step(
         StepOutcome::Next(next) => {
             let frame = flow.frames.last_mut().expect("the frame written");
             frame.go_to(next);
-            (steering.step && next.is_some()).then_some(Pause::Step {
-                tick: clock.tick + 1,
-            })
+            None
         }
         StepOutcome::Pause(pause) => Some(pause),
         StepOutcome::Stop => {
@@ -1679,7 +1659,6 @@ fn resume(world: &mut World, key: FlowKey, answer: Answer, at: Option<Duration>)
         (Step::Effect { outputs, .. }, Pause::Effect { .. }, Answer::Output(name)) => {
             answered(outputs, name)
         }
-        (_, Pause::Step { .. }, Answer::Output(_)) => Some(StepOutcome::Next(Some(node))),
         _ => None,
     };
     let Some(next) = next else {
@@ -1724,12 +1703,10 @@ pub struct TraceStep {
 }
 
 /// How a tool steers a run while this resource is in the world: the output each named random node
-/// takes instead of rolling, and whether every node pauses until the next tick so a run can be
-/// stepped.
+/// takes instead of rolling.
 #[derive(Resource, Default)]
 pub struct FlowSteering {
     pub random: HashMap<String, usize>,
-    pub step: bool,
 }
 
 /// A raiser may hand fewer values than the entry's event declares; the rest read as zero.

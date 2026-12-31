@@ -212,7 +212,7 @@ impl OrbitCamera {
         self.distance = Meters(
             (self.distance.0 * f64::from(factor))
                 .min(farthest.0.max(self.distance.0))
-                .max(NEAREST.0),
+                .max(NEAREST.0.min(self.distance.0)),
         );
     }
 

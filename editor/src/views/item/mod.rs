@@ -18,15 +18,16 @@ use engine::systems::item::{self, CARD_SIZE, ICON_SIZE, ItemDef, Wear, widget};
 use engine::systems::messages;
 use ui::egui::{self, Ui, Vec2};
 use ui::field;
-use ui::space;
+use ui::{panel, space};
 
 use super::stage::{self, StageState};
 use crate::app::Editor;
 use crate::does::run;
-use crate::row_form;
+use crate::row_form::{self, preview};
 use crate::shell;
 use crate::thumbs::ProjectImages;
 use crate::views::not_shown;
+use crate::views::options;
 use crate::views::preview_face::PreviewFace;
 
 pub struct ItemView {
@@ -57,54 +58,104 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         return;
     };
     ensure_view(editor, key);
-    egui::Frame::new()
-        .inner_margin(crate::widgets::VIEW_PADDING)
-        .show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
-            let mut page = editor.views.item.view_mut(key).page;
-            // One with no look has no model to show.
-            if look_path(editor, &row).is_some() {
-                page.heading(ui);
-            } else {
-                shell::preview_heading(ui);
-                page = PreviewFace::Card;
-            }
-            editor.views.item.view_mut(key).page = page;
-            space::group(ui);
-            run::player_at_foot(editor, ui, ItemDef::TABLE, key);
-            let size = ui.available_size();
-            run::seen(
-                editor,
-                ui,
-                (ItemDef::TABLE, key),
-                size,
-                |editor, ui| match page {
-                    PreviewFace::Card => {
-                        egui::ScrollArea::vertical()
-                            .id_salt(("item", key))
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                shown(editor, ui, key);
-                                unfit(editor, ui, key);
-                            });
-                    }
-                    PreviewFace::Model => model(editor, ui, key, &row),
-                },
-            );
-        });
+    panel::scrolled(ui, |ui| {
+        // One with no look has no model to show.
+        if look_path(editor, &row).is_none() {
+            shell::preview_heading(ui);
+            does_alone(editor, ui, key);
+            return;
+        }
+        let page = &mut editor.views.item.view_mut(key).page;
+        page.heading(ui);
+        match page {
+            PreviewFace::Card => card(editor, ui, key),
+            PreviewFace::Model => modelled(editor, ui, key, &row),
+        }
+    });
 }
 
-/// The item on whoever holds or wears it, or as it lies on the ground where it is for neither.
-fn model(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef) {
+/// The item's card, or what an item without a look does.
+fn does_alone(editor: &mut Editor, ui: &mut Ui, key: &str) {
+    let of = (ItemDef::TABLE, key);
+    let size = options::stage_size(ui);
+    run::seen(editor, ui, of, size, |editor, ui| card(editor, ui, key));
+    let playing = run::is_playing(editor, ui, of.0, key);
+    if run::does_anything(editor, ui, of.0, key) {
+        options::play_or_pause(editor, ui, key, playing);
+    }
+    run::rows(
+        editor,
+        ui,
+        of,
+        &[((), preview::ITS_CARD.to_owned())],
+        &mut (),
+    );
+    if playing {
+        options::lights(editor, ui);
+    }
+    run::words(editor, ui, of.0, key);
+}
+
+fn card(editor: &mut Editor, ui: &mut Ui, key: &str) {
+    shown(editor, ui, key);
+    unfit(editor, ui, key);
+}
+
+/// The item held, worn or on the ground, or what it does.
+fn modelled(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef) {
+    let of = (ItemDef::TABLE, key);
+    let size = options::stage_size(ui);
+    run::seen(editor, ui, of, size, |editor, ui| {
+        model(editor, ui, key, row, size);
+    });
+    let playing = run::is_playing(editor, ui, of.0, key);
+    let worn = worn_as(editor, row);
+    if worn == WornAs::Held {
+        options::play_or_pause(editor, ui, key, true);
+        let motions = wield::motions(editor, key, row);
+        let mut motion = editor.views.item.view_mut(key).wield.shown.clone();
+        run::rows(editor, ui, of, &motions, &mut motion);
+        editor.views.item.view_mut(key).wield.show(motion);
+        if !playing {
+            wield::options(editor, ui, key, row);
+        }
+    } else {
+        if run::does_anything(editor, ui, of.0, key) {
+            options::play_or_pause(editor, ui, key, playing);
+        }
+        run::rows(editor, ui, of, &[((), "the item".to_owned())], &mut ());
+    }
+    options::lights(editor, ui);
+    run::words(editor, ui, of.0, key);
+    if worn == WornAs::Worn && !playing {
+        worn::laid_over(editor, ui, key);
+    }
+}
+
+/// How an item is worn, which its preview shows it by.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WornAs {
+    Held,
+    Worn,
+    Neither,
+}
+
+fn worn_as(editor: &Editor, row: &ItemDef) -> WornAs {
     let category = category_of(editor, row);
     let wear = (category.as_deref()).and_then(|category| row.wear_as(category));
     match wear {
-        Some(Wear::Held { .. } | Wear::Tool { .. }) => wield::show(editor, ui, key, row),
-        Some(Wear::Worn { looks, .. }) if !looks.is_empty() => worn::show(editor, ui, key),
-        _ => {
-            let size = Vec2::new(ui.available_width(), ui.available_height().max(200.0));
-            drop_strip(editor, ui, key, row, size);
-        }
+        Some(Wear::Held { .. } | Wear::Tool { .. }) => WornAs::Held,
+        Some(Wear::Worn { looks, .. }) if !looks.is_empty() => WornAs::Worn,
+        _ => WornAs::Neither,
+    }
+}
+
+/// The item on whoever holds or wears it, or as it lies on the ground where it is for neither.
+fn model(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef, size: Vec2) {
+    match worn_as(editor, row) {
+        WornAs::Held => wield::show(editor, ui, key, row, size),
+        WornAs::Worn => worn::show(editor, ui, key, size),
+        WornAs::Neither => drop_strip(editor, ui, key, row, size),
     }
 }
 
@@ -128,12 +179,12 @@ fn unfit(editor: &mut Editor, ui: &mut Ui, key: &str) {
 fn shown(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let ctx = ui.ctx().clone();
     let Some(content) = editor.loaded() else {
-        let size = crate::stage::size(ui);
+        let size = crate::views::options::stage_size(ui);
         not_shown(editor, ui, key, size);
         return;
     };
     let Some(item) = content.by_path::<ItemDef>(key) else {
-        let size = crate::stage::size(ui);
+        let size = crate::views::options::stage_size(ui);
         not_shown(editor, ui, key, size);
         return;
     };
@@ -196,7 +247,8 @@ fn drop_strip(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef, size: 
     let turntable = stage::turntable(editor, ui, &view_key, size, &mut state, on);
     editor.views.item.view_mut(key).dropped = state;
     if let Some(turntable) = turntable {
-        turntable.stand(editor, ui, Vec::new(), stage::StageLight::default());
+        let lit = options::light(editor, turntable.canvas.area());
+        turntable.stand(editor, ui, Vec::new(), lit);
     }
 }
 

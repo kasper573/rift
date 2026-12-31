@@ -11,10 +11,9 @@ use engine::systems::area::{BUILT_STAGE, BuiltKind, Pictured, SAMPLE_FACE};
 use engine::systems::build::{self, BuildingDef, BuildingPart, FloorDef, Roof, RoofShape, WallDef};
 use engine::systems::way::WayDef;
 use ui::egui::Ui;
-use ui::field::{self, Choice};
 use ui::{form, theme};
 
-use super::grounds::{lights, looking_down_on, stage_size, stand, turntable};
+use super::grounds::{looking_down_on, stand, turntable};
 use crate::app::Editor;
 use crate::forms::PageTerms;
 use crate::landing::PagePlace;
@@ -23,37 +22,35 @@ use crate::project::Project;
 use crate::project::files::content_holding;
 use crate::views::area::camera::OrbitCamera;
 use crate::views::not_shown;
+use crate::views::options;
+use crate::views::prop::model_bounds;
 use crate::views::stage;
 
 pub(super) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     let Some(content) = editor.loaded() else {
-        let size = stage_size(ui);
+        let size = options::stage_size(ui);
         not_shown(editor, ui, key, size);
         return;
     };
     if table != MaterialDef::TABLE {
         standing(editor, ui, &content, (table, key), key);
-        lights(editor, ui);
+        options::lights(editor, ui);
         return;
     }
     let things = made_of(editor, key);
-    let picked = (editor.views.preview.made_of.as_ref())
-        .and_then(|picked| things.iter().position(|thing| thing == picked))
-        .unwrap_or_default();
-    let Some(shown) = things.get(picked) else {
+    let picked = editor.views.preview.made_of.clone();
+    let picked = picked.filter(|picked| things.contains(picked));
+    let Some(mut shown) = picked.or_else(|| things.first().cloned()) else {
         ui.label(theme::muted("Nothing is made of it yet"));
         return;
     };
-    standing(editor, ui, &content, (table, key), shown);
-    let titles: Vec<String> = things.iter().map(|thing| title_of_file(thing)).collect();
-    let choices: Vec<Choice> = titles
-        .iter()
-        .map(|title| Choice { title, about: None })
+    standing(editor, ui, &content, (table, key), &shown);
+    let named: Vec<(String, String)> = (things.into_iter())
+        .map(|thing| (thing.clone(), title_of_file(&thing)))
         .collect();
-    if let (_, Some(at)) = field::kinds(ui, "Made of it", &choices, Some(picked)) {
-        editor.views.preview.made_of = Some(things[at].clone());
-    }
-    lights(editor, ui);
+    options::pick(ui, "On", &named, &mut shown);
+    editor.views.preview.made_of = Some(shown);
+    options::lights(editor, ui);
 }
 
 fn standing(
@@ -64,7 +61,7 @@ fn standing(
     shown: &str,
 ) {
     let Some(pictured) = pictured(content, shown) else {
-        let size = stage_size(ui);
+        let size = options::stage_size(ui);
         not_shown(editor, ui, shown, size);
         return;
     };
@@ -73,7 +70,11 @@ fn standing(
         f64::from(BUILT_STAGE.height) / 2.0,
     );
     let camera = match pictured {
-        Pictured::Prop(_) => looking_down_on(stage::center(), 5.0),
+        Pictured::Prop(_) => {
+            let far = model_bounds(editor, shown)
+                .map_or(1.0, |(min, max)| min.abs().max(max.abs()).length());
+            stage::framing(f64::from(far))
+        }
         Pictured::Built(BuiltKind::Building(_)) => facing(middle),
         Pictured::Built(BuiltKind::Way(way)) if way.get(content).is_steps() => OrbitCamera {
             pitch: STEPS_PITCH.radians(),
@@ -84,7 +85,7 @@ fn standing(
         _ => looking_down_on(middle, 11.0),
     };
     let view_key = format!("preview:{shown}");
-    let size = stage_size(ui);
+    let size = options::stage_size(ui);
     let turntable = turntable(editor, ui, view_key, size, camera, pictured);
     let Some(turntable) = turntable else {
         return;

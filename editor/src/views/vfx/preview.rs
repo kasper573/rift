@@ -13,28 +13,26 @@ use engine::core::vfx::{ParamValue, SiteKind, VfxDef, VfxId, VfxParams};
 use engine::systems::actor::{BodyDef, BodyId};
 use engine::systems::area::PropDef;
 use strum::VariantArray;
-use ui::egui::{self, Pos2, Stroke, Ui};
-use ui::field::{self, Choice};
+use ui::egui::{Pos2, Stroke, Ui};
+use ui::field;
 use ui::input::NumberField;
-use ui::{controls, face, space, theme};
+use ui::{controls, form, space, theme};
 
 use super::page::EffectView;
 use super::params::{ParamSpec, param_control};
 use crate::app::Editor;
-use crate::keymap::EditorKey;
 use crate::names::title_of_file;
 use crate::row_form::preview::starting_body;
 use crate::stage::{self, PosedActor, PosedScene, PosedVfx};
-use crate::views::EditorViews;
 use crate::views::area::camera::OrbitCamera;
 use crate::views::area::viewport::{EffectRound, PlayedOn};
 use crate::views::not_shown;
+use crate::views::options;
 use crate::views::rounds::RoundTakes;
 use crate::views::stage as view_stage;
 
 const SLIDER_SURROUND: f32 = 130.0;
 const MOST_ACTORS: u32 = 100;
-const ON: f32 = 150.0;
 /// How far apart the two a path runs between stand.
 const APART: Meters = Meters(3.0);
 const FIELD_WIDTH: f32 = 72.0;
@@ -99,10 +97,10 @@ pub(crate) enum PlayedOnKind {
 impl PlayedOnKind {
     fn title(self) -> &'static str {
         match self {
-            PlayedOnKind::Person => "A person",
-            PlayedOnKind::Thing => "A thing",
-            PlayedOnKind::Ground => "The ground",
-            PlayedOnKind::Path => "A path",
+            PlayedOnKind::Person => "a person",
+            PlayedOnKind::Thing => "a thing",
+            PlayedOnKind::Ground => "the ground",
+            PlayedOnKind::Path => "a path",
         }
     }
 
@@ -228,7 +226,7 @@ pub(super) struct Previewed<'a> {
 
 pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
     let Some(content) = editor.loaded() else {
-        let size = crate::stage::size(ui);
+        let size = crate::views::options::stage_size(ui);
         not_shown(editor, ui, shown.key, size);
         return;
     };
@@ -240,7 +238,6 @@ pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
         inside,
         specs,
     } = shown;
-    let rounds = editor.views.toggles.rounds;
     let views = &mut editor.views.vfx;
     let fits = PlayedOnKind::fitting(&def);
     let Some(on) = fits
@@ -260,24 +257,21 @@ pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
         lasts: def.lasts,
         ends: def.ends(),
     };
-    if ui.input_mut(|input| EditorKey::PlayPreview.consume(input)) {
-        view.turn(!view.held && view.round.is_held_at_its_end(rounds, takes));
-    }
-    if !view.held {
-        let dt = Seconds(ui.input(|input| input.stable_dt));
-        view.round.advance(rounds, takes, dt);
+    let dt = Seconds(ui.input(|input| input.stable_dt));
+    let paused = editor.views.toggles.is_paused(key);
+    if !paused {
+        view.round.advance(takes, dt);
         view.playhead = view.round.within(def.lasts);
         ui.ctx().request_repaint();
     }
-    let (at, round) = if view.held {
+    let round = EffectRound {
+        number: view.round.number,
+        ends: takes.ends,
+    };
+    let (at, round) = if paused {
         (view.playhead, None)
     } else {
-        let apart = view.round.apart();
-        let round = apart.map(|number| EffectRound {
-            number,
-            ends: takes.ends,
-        });
-        (view.round.age, round)
+        (view.round.age, Some(round))
     };
     let hidden = view.hidden.clone();
     let tried = views.tried.entry(key.to_owned()).or_default();
@@ -297,7 +291,6 @@ pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
         crowd: views.crowd,
     };
     let (mut posed, played, footprint) = on.pose(&content, model, ground);
-    let lasts = def.lasts;
     posed.vfx = Some(PosedVfx {
         effect,
         preview: VfxPreview {
@@ -311,27 +304,8 @@ pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
         round,
     });
     let drawn = stage::show_seen_from(editor, ui, &format!("vfx/{key}"), posed, on.camera());
-    let EditorViews {
-        vfx: views,
-        toggles,
-        ..
-    } = &mut editor.views;
-    let view = views.pages.entry(key.to_owned()).or_default();
-    ui.horizontal(|ui| {
-        let over = !view.held && view.round.is_held_at_its_end(rounds, takes);
-        let word = if view.held || over { "Play" } else { "Stop" };
-        if controls::keyed(ui, word, Some(&EditorKey::PlayPreview.cap()), true).clicked() {
-            view.turn(over);
-        }
-        let mut moment = (view.playhead.0 * 100.0).round() / 100.0;
-        let field = NumberField::new("playhead", &mut moment)
-            .range(0.0..=lasts.0)
-            .unit("s");
-        if field.width(FIELD_WIDTH).show(ui) {
-            view.seek(Seconds(moment));
-        }
-    });
-    ui.horizontal(|ui| toggles.rounds.options(ui));
+    options::play_or_pause(editor, ui, key, true);
+    let views = &mut editor.views.vfx;
     played_on(ui, views, &content, &fits, on);
     let tried = views.tried.entry(key.to_owned()).or_default();
     if !specs.is_empty() {
@@ -352,6 +326,7 @@ pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
             tried.clear();
         }
     }
+    options::lights(editor, ui);
     let Some(shown) = drawn else {
         return;
     };
@@ -382,53 +357,39 @@ fn played_on(
     fits: &[PlayedOnKind],
     on: PlayedOnKind,
 ) {
-    ui.horizontal(|ui| {
-        ui.label(face::small("Played on"));
-        let choices: Vec<Choice> = fits
-            .iter()
-            .map(|kind| Choice {
-                title: kind.title(),
-                about: None,
-            })
-            .collect();
-        let picked = fits.iter().position(|kind| *kind == on);
-        let shown = egui::RichText::new(on.title());
-        let (_, pressed) = field::dropdown(ui, "played on", shown, ON, &choices, picked);
-        if let Some(pressed) = pressed {
-            views.on = fits[pressed];
-        }
-    });
-    ui.horizontal_wrapped(|ui| match on {
+    let kinds: Vec<(PlayedOnKind, String)> = fits
+        .iter()
+        .map(|kind| (*kind, kind.title().to_owned()))
+        .collect();
+    let mut picked = on;
+    options::pick(ui, "On", &kinds, &mut picked);
+    if picked != on {
+        views.on = picked;
+    }
+    match on {
         PlayedOnKind::Person | PlayedOnKind::Path => {
-            controls::combo("preview-model")
-                .width(160.0)
-                .truncate()
-                .selected_text(title_of_file(&views.model))
-                .show_ui(ui, |ui| {
-                    for candidate in content.table::<BodyDef>().paths() {
-                        let title = title_of_file(candidate);
-                        ui.selectable_value(&mut views.model, candidate.clone(), title);
-                    }
-                });
+            let bodies: Vec<(String, String)> = (content.table::<BodyDef>().paths().iter())
+                .map(|path| (path.clone(), title_of_file(path)))
+                .collect();
+            options::pick(ui, "Body", &bodies, &mut views.model);
         }
         PlayedOnKind::Thing => {}
         PlayedOnKind::Ground => {
             shape_fields(ui, &mut views.shape);
-            facing_field(ui, &mut views.facing);
-        }
-    });
-    if on == PlayedOnKind::Ground {
-        ui.horizontal(|ui| {
-            ui.label(face::small("People on it"));
-            let mut crowd = views.crowd as f32;
-            if NumberField::new("crowd", &mut crowd)
-                .range(0.0..=MOST_ACTORS as f32)
-                .width(FIELD_WIDTH)
-                .show(ui)
-            {
-                views.crowd = crowd.round() as u32;
+            if !matches!(views.shape, Shape::Circle { .. }) {
+                form::kv(ui, "Facing", |ui| facing_field(ui, &mut views.facing));
             }
-        });
+            form::kv(ui, "People on it", |ui| {
+                let mut crowd = views.crowd as f32;
+                if NumberField::new("crowd", &mut crowd)
+                    .range(0.0..=MOST_ACTORS as f32)
+                    .width(FIELD_WIDTH)
+                    .show(ui)
+                {
+                    views.crowd = crowd.round() as u32;
+                }
+            });
+        }
     }
 }
 
@@ -441,25 +402,18 @@ fn facing_field(ui: &mut Ui, facing: &mut Degrees) {
 }
 
 fn shape_fields(ui: &mut Ui, shape: &mut Shape) {
-    let kinds = ["circle", "rect", "cone", "line"];
+    let kinds = ["circle", "rectangle", "cone", "line"].map(|kind| (kind, kind.to_owned()));
     let current = match shape {
         Shape::Circle { .. } => "circle",
-        Shape::Rect { .. } => "rect",
+        Shape::Rect { .. } => "rectangle",
         Shape::Cone { .. } => "cone",
         Shape::Line { .. } => "line",
     };
     let mut picked = current;
-    controls::combo("preview-shape")
-        .width(80.0)
-        .selected_text(face::mono(current).size(13.0))
-        .show_ui(ui, |ui| {
-            for kind in kinds {
-                ui.selectable_value(&mut picked, kind, kind);
-            }
-        });
+    options::pick(ui, "Shape", &kinds, &mut picked);
     if picked != current {
         *shape = match picked {
-            "rect" => Shape::Rect {
+            "rectangle" => Shape::Rect {
                 width: Meters(3.0),
                 height: Meters(2.0),
             },
@@ -476,31 +430,34 @@ fn shape_fields(ui: &mut Ui, shape: &mut Shape) {
             },
         };
     }
-    let metres = |ui: &mut Ui, label: &str, value: &mut Meters| {
-        ui.label(theme::faint(label).size(12.0));
-        NumberField::new(label, &mut value.0)
-            .range(0.1..=12.0)
-            .width(FIELD_WIDTH)
-            .show(ui);
-    };
-    match shape {
-        Shape::Circle { radius } => metres(ui, "radius", radius),
-        Shape::Rect { width, height } => {
-            metres(ui, "width", width);
-            metres(ui, "height", height);
-        }
-        Shape::Cone { angle, length } => {
-            ui.label(theme::faint("angle").size(12.0));
-            NumberField::new("angle", &mut angle.0)
-                .range(5.0..=360.0)
-                .unit("°")
+    let sized = |ui: &mut Ui, asked: &str, value: &mut f64| {
+        form::kv(ui, asked, |ui| {
+            NumberField::new(asked, value)
+                .range(0.1..=12.0)
+                .unit("m")
                 .width(FIELD_WIDTH)
                 .show(ui);
-            metres(ui, "length", length);
+        });
+    };
+    match shape {
+        Shape::Circle { radius } => sized(ui, "Radius", &mut radius.0),
+        Shape::Rect { width, height } => {
+            sized(ui, "Width", &mut width.0);
+            sized(ui, "Height", &mut height.0);
+        }
+        Shape::Cone { angle, length } => {
+            form::kv(ui, "Angle", |ui| {
+                NumberField::new("angle", &mut angle.0)
+                    .range(5.0..=360.0)
+                    .unit("°")
+                    .width(FIELD_WIDTH)
+                    .show(ui);
+            });
+            sized(ui, "Length", &mut length.0);
         }
         Shape::Line { length, width } => {
-            metres(ui, "length", length);
-            metres(ui, "width", width);
+            sized(ui, "Length", &mut length.0);
+            sized(ui, "Width", &mut width.0);
         }
     }
 }

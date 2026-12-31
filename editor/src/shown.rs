@@ -344,18 +344,9 @@ pub struct ShownTalkLine {
 /// The play of what the thing on the page does.
 #[derive(Clone, Default)]
 pub struct ShownPlayer {
-    pub buttons: Vec<ShownPlayerButton>,
     /// The node it is at.
     pub at: Option<String>,
     pub conversation: Option<ShownConversation>,
-}
-
-/// A button of the play, where it stands whether it shows or not.
-#[derive(Clone)]
-pub struct ShownPlayerButton {
-    pub label: &'static str,
-    pub rect: Rect,
-    pub shows: bool,
 }
 
 /// The conversation a play of the page is in.
@@ -631,13 +622,11 @@ pub struct ShownPreview {
     pub run: Option<ShownRun>,
 }
 
-/// What runs in a preview: what it shows in words, whether it runs, the button that starts and
-/// stops it, and the way it is shown, which is picked beside it.
+/// What runs in a preview: what it shows in words, whether it runs, and the way it is shown, which is picked beside it.
 #[derive(Clone)]
 pub struct ShownRun {
     pub said: String,
     pub running: bool,
-    pub button: Rect,
     pub way: Option<ShownWay>,
 }
 
@@ -716,7 +705,6 @@ pub struct ShownStrip {
     pub rect: Rect,
     pub clip: String,
     pub lasts: Millis,
-    pub playing: bool,
     pub playhead: (Millis, Pos2),
     pub marks: Vec<ShownStripMark>,
 }

@@ -8,12 +8,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use bevy::prelude::*;
-use engine::core::content::Content;
+use engine::core::content::{Content, ContentFile};
 use engine::core::ground::HeightReads;
 use engine::core::gui::ImageSource;
 use engine::core::math::Pos;
 use engine::core::render::WorldPlace;
-use engine::core::units::{HourOfDay, Meters, Seconds};
+use engine::core::script::OwnerRow;
+use engine::core::units::{Meters, Seconds};
 use engine::core::vfx::render::{SiteExtent, VfxPreview};
 use engine::core::vfx::{VfxId, VfxParams};
 use engine::systems::GameSettings;
@@ -23,8 +24,8 @@ use engine::systems::area::prop::PropId;
 use engine::systems::area::{Picture, Pictured};
 use engine::systems::player::snapshot::{CharacterSnapshot, SavedLook};
 use engine::systems::player::test_character::TestCharacterDef;
-use engine::systems::skill::SkillId;
-use engine::systems::status::{StatusEffectId, widget};
+use engine::systems::skill::{SKILL_RUNNER, SkillDef, SkillId};
+use engine::systems::status::{STATUS_EFFECT_RUNNER, StatusEffectDef, StatusEffectId, widget};
 use ui::egui::{self, Ui, Vec2 as EVec2};
 
 use self::live::{LiveShown, LiveWorld};
@@ -34,11 +35,10 @@ use crate::project::Project;
 use crate::thumbs::ProjectImages;
 use crate::views::area::camera::{AreaCanvas, OrbitCamera};
 use crate::views::area::viewport::{EffectRound, Ghost, PlayedEffect, PlayedOn, StandingActor};
+use crate::views::options;
 use crate::views::stage::{self as view_stage, StagePicture, StageShot, StageStands, StageState};
-use crate::views::steps::run::RunOwner;
+use crate::views::steps::run::{RunOwner, RunSetup};
 
-/// The widest a stage is drawn, in points, and how tall it is to that.
-const SIZE: [f32; 2] = [384.0, 288.0];
 /// How far from its middle the stage takes in.
 const REACH: Meters = Meters(6.0);
 
@@ -54,8 +54,7 @@ pub struct Stages {
 #[derive(Clone, PartialEq)]
 pub enum Scene {
     Posed(PosedScene),
-    /// Played out at an hour of the game's day, or that of its ground where none is told.
-    Live(Scenario, Option<HourOfDay>),
+    Live(Scenario),
 }
 
 /// A scene arranged by the designer: actors standing as told, one vfx played
@@ -105,13 +104,37 @@ pub struct PosedVfx {
 /// A scene the game's mechanics play out in a live world.
 #[derive(Clone, PartialEq)]
 pub enum Scenario {
-    /// `effect` put on `bearer`, held a moment and taken off, over and over.
+    /// `effect` put on someone, held a moment and taken off, over and over.
     Status {
-        bearer: PlayedAs,
         effect: StatusEffectId,
+        setup: RunSetup,
     },
     /// `skill` aimed and used, over and over, on whom it is for.
-    Skill { skill: SkillId },
+    Skill { skill: SkillId, setup: RunSetup },
+}
+
+impl Scenario {
+    fn setup(&self) -> &RunSetup {
+        match self {
+            Scenario::Status { setup, .. } | Scenario::Skill { setup, .. } => setup,
+        }
+    }
+
+    /// The thing whose script it plays out.
+    pub(crate) fn runs(&self) -> OwnerRow {
+        let (kind, table, row) = match self {
+            Scenario::Status { effect, .. } => {
+                (STATUS_EFFECT_RUNNER, StatusEffectDef::TABLE, effect.raw())
+            }
+            Scenario::Skill { skill, .. } => (SKILL_RUNNER, SkillDef::TABLE, skill.raw()),
+        };
+        OwnerRow {
+            kind,
+            table,
+            row,
+            object: None,
+        }
+    }
 }
 
 /// Who a scene or a play is about.
@@ -156,11 +179,17 @@ pub struct DrawnStage {
     pub canvas: AreaCanvas,
 }
 
-/// Draws the stage for `key` as wide as the window allows, playing `scene` on it.
-pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, scene: Scene) -> Option<DrawnStage> {
+/// Draws the stage for `key` as wide as the window allows, playing `scene` of the thing at `of` on
+/// it.
+pub fn show(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    (key, of): (&str, &str),
+    scene: Scene,
+) -> Option<DrawnStage> {
     match scene {
         Scene::Posed(posed) => show_seen_from(editor, ui, key, posed, view_stage::framing(REACH.0)),
-        Scene::Live(scenario, hour) => show_live(editor, ui, key, &scenario, hour),
+        Scene::Live(scenario) => show_live(editor, ui, (key, of), &scenario),
     }
 }
 
@@ -189,16 +218,15 @@ pub(crate) fn show_seen_from(
 fn show_live(
     editor: &mut Editor,
     ui: &mut Ui,
-    key: &str,
+    (key, of): (&str, &str),
     scenario: &Scenario,
-    hour: Option<HourOfDay>,
 ) -> Option<DrawnStage> {
     let Some(((content, generation), now)) = loaded(editor).zip(editor.views.now) else {
         let (rect, painter) = room(ui);
         view_stage::placeholder(&painter, rect, "Loading the game…");
         return None;
     };
-    let rounds = editor.views.toggles.rounds;
+    let paused = editor.views.toggles.is_paused(of);
     let stages = &mut editor.views.stage;
     stages.shown.insert(key.to_owned());
     let live = match stages.live.remove(key) {
@@ -206,13 +234,17 @@ fn show_live(
         _ => LiveWorld::build(&content, scenario, (generation, now)),
     };
     let played = live.and_then(|mut live| {
-        live.play(&content, rounds, now)?;
+        if paused {
+            live.hold(now);
+        } else {
+            live.play(&content, now)?;
+        }
         Ok(live)
     });
     let mut live = match played {
         Ok(live) => live,
         Err(why) => {
-            let size = size(ui);
+            let size = options::stage_size(ui);
             view_stage::impossible(ui, size, &why);
             return None;
         }
@@ -222,22 +254,20 @@ fn show_live(
     let framed = live.framed;
     stages.live.insert(key.to_owned(), live);
     if let Some(why) = refused {
-        let size = size(ui);
+        let size = options::stage_size(ui);
         view_stage::impossible(ui, size, &why);
         ui.ctx().request_repaint();
         return None;
     }
     let camera = view_stage::framing_live(framed);
     ui.ctx().request_repaint();
+    let lights = editor.views.toggles.lights;
     let statuses = shown.statuses.clone();
     let drawn = draw(editor, ui, key, camera, |ui, canvas, picture| {
         draw_plates(ui, canvas, &content, &shown);
         StageShot {
             live: Some(shown),
-            lit: view_stage::StageLight {
-                hour,
-                ..view_stage::StageLight::default()
-            },
+            lit: lights.light(canvas.area()),
             ..shot(&content, picture, PosedScene::default())
         }
     });
@@ -245,6 +275,12 @@ fn show_live(
         status_icons(editor, ui, &content, drawn.canvas.screen, &statuses);
     }
     drawn
+}
+
+/// The scene the page of the thing `runs` plays out, where one goes on.
+pub(crate) fn live_of(editor: &Editor, runs: OwnerRow) -> Option<&LiveWorld> {
+    let mut live = editor.views.stage.live.values();
+    live.find(|live| live.runs() == runs)
 }
 
 /// Draws what goes on in the play of `owner` over `size`, where it goes on: whether there is such a
@@ -278,7 +314,7 @@ pub(crate) fn show_play(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner, size
     draw_plates(&mut over, &turntable.canvas, &content, &shown);
     let lit = view_stage::StageLight {
         hour: Some(hour),
-        ..view_stage::StageLight::default()
+        ..options::light(editor, turntable.canvas.area())
     };
     turntable.play(editor, ui, shown, (lit, inside));
     true
@@ -307,14 +343,8 @@ fn loaded(editor: &Editor) -> Option<(Content, u64)> {
 
 /// The room of a stage as wide as the window allows, dark until its picture is drawn.
 fn room(ui: &mut Ui) -> (egui::Rect, egui::Painter) {
-    let (rect, _) = ui.allocate_exact_size(size(ui), egui::Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(options::stage_size(ui), egui::Sense::hover());
     (rect, ui.painter_at(rect))
-}
-
-/// How large a stage is in `ui`.
-pub(crate) fn size(ui: &Ui) -> EVec2 {
-    let width = ui.available_width().min(SIZE[0]);
-    EVec2::new(width, width * SIZE[1] / SIZE[0])
 }
 
 /// Draws the stage for `key` from `home` until its camera is moved, and asks for what `stand` puts
@@ -330,7 +360,7 @@ fn draw(
     let mut state = kept.unwrap_or_else(|| StageState::looking(home));
     state.seen_from(home);
     let view_key = format!("stage/{key}");
-    let size = size(ui);
+    let size = options::stage_size(ui);
     let on = Pictured::Stage;
     let turntable = view_stage::turntable(editor, ui, &view_key, size, &mut state, on);
     editor.views.stage.seen.insert(key.to_owned(), state);

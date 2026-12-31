@@ -21,7 +21,6 @@ pub enum EditorKey {
     PlayFromStart,
     PlayHere,
     StopPlay,
-    TryIt,
     Rename,
     New,
     AddPart,
@@ -77,13 +76,13 @@ pub enum EditorKey {
     Hide,
     Reorder,
     Cut,
-    StepBack,
-    StepOn,
     GripMove,
     GripTurn,
     AxisX,
     AxisY,
     AxisZ,
+    StepBack,
+    StepOn,
     PlayPreview,
     NextCell,
     AddAnswer,
@@ -273,10 +272,10 @@ impl EditorKey {
         use EditorKey::*;
         match self {
             Search | Back | Forward | Undo | Redo | CloseTab | NextTab | KeySheet | WalkRegions
-            | Larger | Smaller | PlayFromStart | PlayHere | StopPlay | TryIt | Rename | New
-            | AddPart | Duplicate | Delete | Confirm | NewLine | OpenInNewTab | Cancel | Move
-            | Pick | Copy | Cut | Paste | SelectAll | ToggleSelection | ExtendSelection
-            | Reorder | MoveUnmarked | MarkOne | FineStep | PlayPreview | Zoom | ContextMenu => {
+            | Larger | Smaller | PlayFromStart | PlayHere | StopPlay | Rename | New | AddPart
+            | Duplicate | Delete | Confirm | NewLine | OpenInNewTab | Cancel | Move | Pick
+            | Copy | Cut | Paste | SelectAll | ToggleSelection | ExtendSelection | Reorder
+            | MoveUnmarked | MarkOne | FineStep | PlayPreview | Zoom | ContextMenu => {
                 KeyScope::Everywhere
             }
             Fly | FlyUp | FlyDown | MoveFaster | MoveCamera | Orbit | Pan => KeyScope::Views,
@@ -310,7 +309,6 @@ impl EditorKey {
             PlayFromStart => "play from its own start",
             PlayHere => "try this: the page's thing, or an area where the pointer is",
             StopPlay => "stop playing",
-            TryIt => "play what the thing on the page does",
             Rename => "rename what is marked",
             New => "make a new one, of the list that is open",
             AddPart => "add something to what the page is of",
@@ -366,14 +364,14 @@ impl EditorKey {
             Hide => "hide the selection, or show it",
             Reorder => "move the row marked in a list, or in the scene, up or down",
             Cut => "cut",
-            StepBack => "the playhead 10 ms back",
-            StepOn => "the playhead 10 ms on",
             GripMove => "move the hand or the seat picked with the pointer",
             GripTurn => "turn the hand or the seat picked with the pointer",
             AxisX => "keep the move or turn to its x axis",
             AxisY => "keep the move or turn to its y axis",
             AxisZ => "keep the move or turn to its z axis",
-            PlayPreview => "play or stop the preview",
+            StepBack => "the playhead 10 ms back",
+            StepOn => "the playhead 10 ms on",
+            PlayPreview => "play or pause the preview",
             NextCell => "the next cell",
             AddAnswer => "add an answer to the line",
             AnswerFields => "open or close the fields of an answer",
@@ -409,7 +407,6 @@ impl EditorKey {
             PlayFromStart => press(plain, Key::F5),
             PlayHere => press(plain, Key::F6),
             StopPlay => press(Modifiers::SHIFT, Key::F5),
-            TryIt => press(plain, Key::F8),
             Rename => press(plain, Key::F2),
             New => press(command, Key::N),
             AddPart => press(command, Key::I),
@@ -460,13 +457,13 @@ impl EditorKey {
             Hide => press(plain, Key::H),
             Reorder => Binding::Rows(Modifiers::ALT),
             Cut => press(command, Key::X),
-            StepBack => press(plain, Key::Comma),
-            StepOn => press(plain, Key::Period),
             GripMove => press(plain, Key::W),
             GripTurn => press(plain, Key::E),
             AxisX => press(plain, Key::X),
             AxisY => press(plain, Key::Y),
             AxisZ => press(plain, Key::Z),
+            StepBack => press(plain, Key::Comma),
+            StepOn => press(plain, Key::Period),
             PlayPreview | PlayDay => press(plain, Key::F8),
             NextCell | NextHandle => press(plain, Key::Tab),
             AddAnswer | NextMessage => press(command, Key::Enter),

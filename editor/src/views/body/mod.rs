@@ -25,8 +25,8 @@ use engine::systems::actor::body::{BodyDef, BodyHitbox};
 use engine::systems::actor::rigging;
 use engine::systems::actor::skeleton::{ClipName, PieceGroupKey, PieceKey, TintName};
 use engine::systems::actor::{ActorModel, BodyId};
-use ui::egui::{self, Ui};
-use ui::space;
+use ui::egui::Ui;
+use ui::{panel, space};
 
 use self::motion::PlayedMotion;
 use super::area::viewport::StageClip;
@@ -39,6 +39,7 @@ use crate::row_form;
 use crate::shell;
 use crate::views::ViewMap;
 use crate::views::not_shown;
+use crate::views::options;
 
 #[derive(Default)]
 pub struct BodyViews {
@@ -162,22 +163,20 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(row) = editor.read_so_far::<BodyDef>(key) else {
         return;
     };
-    egui::Frame::new()
-        .inner_margin(crate::widgets::VIEW_PADDING)
-        .show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
-            shell::preview_heading(ui);
-            if built(editor, key).is_none() {
-                let size = ui.available_size();
-                not_shown(editor, ui, key, size);
-                return;
-            }
-            let playing = stage::show(editor, ui, key, &row);
-            space::group(ui);
-            stage::trying(editor, ui, key, &row);
-            space::group(ui);
-            strip::show(editor, ui, key, &row, playing.as_ref());
-        });
+    panel::scrolled(ui, |ui| {
+        shell::preview_heading(ui);
+        if built(editor, key).is_none() {
+            let size = options::stage_size(ui);
+            not_shown(editor, ui, key, size);
+            return;
+        }
+        let playing = stage::show(editor, ui, key, &row);
+        options::play_or_pause(editor, ui, key, playing.is_some());
+        stage::trying(editor, ui, key, &row);
+        options::lights(editor, ui);
+        space::group(ui);
+        strip::show(editor, ui, key, &row, playing.as_ref());
+    });
 }
 
 pub fn ensure_view(editor: &mut Editor, key: &str) {

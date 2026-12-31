@@ -1535,13 +1535,21 @@ fn brush_width(driver: &mut EditorDriver, than: f64) -> Result<f64, Failure> {
     })
 }
 
-/// Turns the stage by dragging `dx` pixels across with the right button, from `from`.
+/// What is held while the left button turns the stage round what it looks at.
+const ORBITS: KeyModifiers = KeyModifiers {
+    ctrl: false,
+    shift: false,
+    alt: true,
+    super_key: false,
+};
+
+/// Turns the stage round what it looks at by dragging `dx` pixels across, from `from`.
 fn turn(driver: &mut EditorDriver, from: Pos<WindowPx>, dx: f32) -> Result<(), Failure> {
     let yaw = driver.stage_at_rest()?.yaw;
     hands::drag(
         driver,
-        Button::Right,
-        &KeyModifiers::default(),
+        Button::Left,
+        &ORBITS,
         from,
         from + Offset::new(dx, 0.0),
     )?;
@@ -1554,16 +1562,18 @@ fn turn(driver: &mut EditorDriver, from: Pos<WindowPx>, dx: f32) -> Result<(), F
     })
 }
 
-/// Turns the stage as a quick flick of the hand with the right button held.
+/// Turns the stage round what it looks at as a quick flick of the hand.
 fn quick_turn(driver: &mut EditorDriver, from: Pos<WindowPx>, dx: f32) -> Result<(), Failure> {
     let yaw = driver.stage()?.yaw;
     hands::move_pointer(driver, from)?;
-    hands::button_down(driver, Button::Right)?;
     let through: Vec<Pos<WindowPx>> = (1..=QUICK_STEPS)
         .map(|step| from + Offset::new(dx * step as f32 / QUICK_STEPS as f32, 0.0))
         .collect();
-    hands::sweep(driver, &through)?;
-    hands::button_up(driver, Button::Right)?;
+    hands::hold(driver, &ORBITS, |driver| {
+        hands::button_down(driver, Button::Left)?;
+        hands::sweep(driver, &through)?;
+        hands::button_up(driver, Button::Left).map(drop)
+    })?;
     hands::wait_for(driver, "the stage to turn", BUDGET, |snapshot| {
         snapshot
             .stage

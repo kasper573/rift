@@ -9,7 +9,9 @@ use bevy::prelude::*;
 use engine::core::audio::playback::SfxId;
 use engine::core::content::{Content, GameText, NameForms, fields_file};
 use engine::core::math::{Offset, Pos};
-use engine::core::script::{Expr, LoweredOwners, Node, condition};
+use engine::core::script::{
+    Expr, FlowSteering, FlowTrace, LoweredOwners, Node, Owner, OwnerRow, condition,
+};
 use engine::core::time::{UnixMillis, UtcHour, WallClock};
 use engine::core::units::{MeterPos, Meters, Seconds, StoreyPos};
 use engine::core::vfx::VfxInstance;
@@ -25,7 +27,7 @@ use engine::systems::equipment::query::Equipped;
 use engine::systems::equipment::{self, Equipment, category};
 use engine::systems::item::query::Holding;
 use engine::systems::item::{Inventory, ItemDef, ItemId, ItemKind, ItemStack};
-use engine::systems::launch::{ServerDay, ServerWeather};
+use engine::systems::launch::{ServerDay, ServerDaylight, ServerWeather};
 use engine::systems::movement::Position;
 use engine::systems::notification::NotificationSent;
 use engine::systems::npc::{self, Npc, NpcDef, NpcSkill, Pack};
@@ -43,7 +45,8 @@ use engine::systems::status::{self, RemoveStatus, StatusEffectDef, StatusEffectI
 use engine::systems::{GameSettings, TICK_HZ, from_client, server_app, start_server};
 
 use super::Scenario;
-use crate::views::rounds::Rounds;
+use crate::views::rounds::REST;
+use crate::views::steps::run::{Traced, stand_as};
 
 const SEED: u64 = 0x57a6e;
 const TICKS_PER_FRAME_AT_MOST: u32 = 6;
@@ -67,11 +70,16 @@ const ROOM_OVER: Meters = Meters(1.4);
 pub struct LiveWorld {
     world: World,
     clock: WallClock,
+    /// When it was last asked for, and how long it has stood still for by then.
+    seen: UnixMillis,
+    behind: Seconds,
     pub generation: u64,
     scenario: Scenario,
     setup: Setup,
     mirror: WorldMirror,
     phase: Phase,
+    /// How it came through what the status or the skill does.
+    pub(crate) traced: Traced,
     /// Why the game refuses what the scene does, in its words.
     pub refused: Option<String>,
     /// The scene as it was set up.
@@ -274,7 +282,7 @@ impl LiveWorld {
         at: (u64, UnixMillis),
     ) -> Result<LiveWorld, String> {
         let built = LiveWorld::set_up(content, scenario, at);
-        let Scenario::Skill { skill } = *scenario else {
+        let &Scenario::Skill { skill, .. } = scenario else {
             return built;
         };
         let def = skill.get(content);
@@ -300,18 +308,27 @@ impl LiveWorld {
             now,
             reset: UtcHour::MIDNIGHT,
         };
-        let mut world = sandbox(content, spawn.area, SEED, clock, ServerDay::TURNING);
+        let day = ServerDay {
+            daylight: ServerDaylight::Fixed,
+            hour: Some(scenario.setup().hour),
+        };
+        let mut world = sandbox(content, spawn.area, SEED, clock, day);
+        world.insert_resource(FlowTrace::default());
+        world.insert_resource(FlowSteering::default());
         let mut onlooker = None;
         let (setup, client) = match scenario {
-            Scenario::Status { bearer, effect } => {
+            Scenario::Status { effect, setup } => {
                 let effect = *effect;
-                let joined = join(&mut world, bearer.snapshot(content)?, spawn, ClientId(1))?;
+                let bearer = setup.played_as.snapshot(content)?;
+                let joined = join(&mut world, bearer, spawn, ClientId(1))?;
                 let bearer = joined.actor;
+                stand_as(&mut world, bearer, content, setup);
                 (Setup::Status { bearer, effect }, joined.conn)
             }
-            Scenario::Skill { skill } => {
+            Scenario::Skill { skill, setup } => {
                 let skill = *skill;
                 let scene = use_scene(&mut world, content, skill, spawn)?;
+                stand_as(&mut world, scene.user, content, setup);
                 onlooker = scene.onlooker;
                 let setup = Setup::Skill {
                     user: scene.user,
@@ -326,6 +343,8 @@ impl LiveWorld {
         let mut live = LiveWorld {
             world,
             clock,
+            seen: now,
+            behind: Seconds(0.0),
             generation,
             scenario: scenario.clone(),
             setup,
@@ -334,6 +353,7 @@ impl LiveWorld {
                 ..WorldMirror::default()
             },
             phase: Phase::Beginning,
+            traced: Traced::default(),
             refused: None,
             framed: Framed {
                 middle: spawn.at,
@@ -345,32 +365,36 @@ impl LiveWorld {
         Ok(live)
     }
 
+    pub(crate) fn runs(&self) -> OwnerRow {
+        self.scenario.runs()
+    }
+
     /// Whether it plays `scenario` as the game stood at `generation`.
     pub fn plays(&self, scenario: &Scenario, generation: u64) -> bool {
         self.generation == generation && self.scenario == *scenario
     }
 
-    /// Goes on to `now` with its round, or with the next of the `rounds` in a world of its own: what a
+    /// Goes on to `now` with its round, or with the next one in a world of its own: what a
     /// use leaves behind, such as where everyone stands by then, would have the next one shown wrong.
-    pub fn play(
-        &mut self,
-        content: &Content,
-        rounds: Rounds,
-        now: UnixMillis,
-    ) -> Result<(), String> {
-        if self.begins_again(rounds, now) {
+    pub fn play(&mut self, content: &Content, now: UnixMillis) -> Result<(), String> {
+        self.seen = now;
+        if self.begins_again(now.before(self.behind)) {
             *self = LiveWorld::build(content, &self.scenario, (self.generation, now))?;
         }
-        self.step(now);
+        self.step(now.before(self.behind));
         Ok(())
     }
 
+    /// Stands still until `now`.
+    pub fn hold(&mut self, now: UnixMillis) {
+        self.behind += now.since(self.seen);
+        self.seen = now;
+    }
+
     /// A use the game refuses would only be refused again.
-    fn begins_again(&self, rounds: Rounds, now: UnixMillis) -> bool {
+    fn begins_again(&self, now: UnixMillis) -> bool {
         match self.phase {
-            Phase::Over { since } if self.refused.is_none() => {
-                rounds.begins_again(now.since(since))
-            }
+            Phase::Over { since } if self.refused.is_none() => now.since(since) >= REST,
             _ => false,
         }
     }
@@ -389,6 +413,9 @@ impl LiveWorld {
             self.world.insert_resource(self.clock);
             tick(&mut self.world);
             self.play_on();
+            let owner = self.scenario.runs();
+            let runs_as = Owner::Row(owner.kind, owner.row);
+            self.traced.read(&self.world, owner, runs_as);
         }
         self.mirror.into = now.since(self.clock.now).ratio(period).clamp(0.0, 1.0);
     }

@@ -288,8 +288,7 @@ pub fn picture(
         Pictured::Liquid(liquid) => {
             let def = content.table::<LiquidDef>().get(liquid)?;
             let beds = pictured_beds(content, liquid);
-            let lit_as =
-                laying(content, liquid).find_map(|area| content.table::<AreaDef>().get(area));
+            let lit_as = under_the_sky(content, laying(content, liquid));
             let size = GroundSize {
                 width: (PICTURED_SHORE.0 + PICTURED_REACH.0) as u32,
                 height: (beds.len() as u32 * PICTURED_BED.0 as u32).max(MIN_SIDE),
@@ -328,9 +327,7 @@ pub fn picture(
         }
         Pictured::Terrain(terrain, air) => {
             let mut ground = Ground::flat(TERRAIN_STAGE, vec![terrain]);
-            if let Some(area) =
-                painting(content, terrain).find_map(|area| content.table::<AreaDef>().get(area))
-            {
+            if let Some(area) = under_the_sky(content, painting(content, terrain)) {
                 ground.lit_as(content, area);
             }
             ground.air = match air {
@@ -387,6 +384,13 @@ pub fn picture(
         }
     };
     stood_on(content, ground, flattening, off)
+}
+
+/// The first of `areas` the sun shines on: a picture is seen at any hour of the day, and in one with
+/// no sun every hour is as dark.
+fn under_the_sky(content: &Content, areas: impl Iterator<Item = AreaId>) -> Option<&AreaDef> {
+    let mut areas = areas.filter_map(|area| content.table::<AreaDef>().get(area));
+    areas.find(|area| area.light.sun.is_some())
 }
 
 /// The picture of `def` as an area of `content`, though it need not be one that loaded, drawing

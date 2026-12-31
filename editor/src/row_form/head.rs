@@ -21,7 +21,6 @@ use crate::project::{ContentEdit, FileBytes};
 use crate::shown::{self, ShownBasedOn};
 use crate::tabs::EditorPage;
 use crate::thing_menu::{self, MenuOn, ThingMenu};
-use crate::views::area::{catalogue, kinds};
 use crate::views::body::files;
 use crate::views::returned::{self, ThingModel};
 use crate::views::world;
@@ -76,7 +75,6 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
                     world::areas::make_own_button(editor, ui, table, key);
                     based_on_this(editor, ui, table, key);
                     try_this::why_not(editor, ui, key);
-                    put_in_the_world(editor, ui, table, key);
                 });
             });
             editor.form.adds_at = Some(adds_at);
@@ -256,18 +254,6 @@ pub(crate) fn used_by(editor: &mut Editor, ui: &mut Ui, key: &str) {
     };
     let used = chip::picker(ui, text, theme::INPUT, theme::MUTED);
     usages::used_by(editor, &used, key);
-}
-
-/// The button that opens the area worked in last with the thing in hand, for a kind an area is
-/// built of.
-fn put_in_the_world(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
-    if !kinds::is_built_of(table) {
-        return;
-    }
-    let button = controls::button(ui, "Put it in the world");
-    if let Some(press) = link::pressed(&button) {
-        editor.follow(press, |editor| catalogue::put_in_the_world(editor, key));
-    }
 }
 
 /// The things based on the one at `key`.

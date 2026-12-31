@@ -942,7 +942,7 @@ fn a_new_thing_shows_while_the_game_is_read_and_one_that_lacks_something_says_wh
     assert!(editor.apply(edit));
     support::followed(&mut editor);
     let drawn = beside(&mut editor, "status_effect", &haste);
-    let shown = drawn.any(|text| text == "Loop");
+    let shown = drawn.any(|text| text == "Pause");
     assert!(shown, "one that starts from no default: {drawn:?}");
 
     let guard = rows::new_file(&mut editor, "npc", "Guard").expect("made");

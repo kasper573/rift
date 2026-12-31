@@ -16,7 +16,7 @@ use editor::project::watch::FolderChange;
 use editor::stage::live::{LiveShown, LiveWorld};
 use editor::stage::{PlayedAs, Scenario};
 use editor::tabs::EditorPage;
-use editor::views::rounds::Rounds;
+use editor::views::steps::run::RunSetup;
 use engine::core::assets::SyncedAssetReader;
 use engine::core::audio::playback::SfxPlugin;
 use engine::core::audio::soundscape::SoundscapePlugin;
@@ -57,27 +57,22 @@ fn played(
     scenario: Scenario,
     lasts: Seconds,
 ) -> (Vec<LiveShown>, Option<String>) {
-    played_in(Rounds::default(), content, scenario, lasts)
-}
-
-fn played_in(
-    rounds: Rounds,
-    content: &Content,
-    scenario: Scenario,
-    lasts: Seconds,
-) -> (Vec<LiveShown>, Option<String>) {
     let mut live = LiveWorld::build(content, &scenario, (0, START)).expect("the scene is set");
     let frames = (lasts.0 / FRAME.0) as usize;
     let mut now = START;
     let shown = (0..frames)
         .map(|_| {
             now = now.after(FRAME);
-            live.play(content, rounds, now)
-                .expect("the scene is set again");
+            live.play(content, now).expect("the scene is set again");
             live.shown()
         })
         .collect();
     (shown, live.refused)
+}
+
+fn used(skill: SkillId) -> Scenario {
+    let setup = RunSetup::default();
+    Scenario::Skill { skill, setup }
 }
 
 fn game() -> Game {
@@ -107,8 +102,11 @@ fn a_status_is_put_on_and_taken_off_over_and_over() {
     let body = content
         .by_path::<BodyDef>(&path("body", "hero"))
         .expect("a body");
-    let bearer = PlayedAs::Body(path("body", "hero"));
-    let scenario = Scenario::Status { bearer, effect };
+    let setup = RunSetup {
+        played_as: PlayedAs::Body(path("body", "hero")),
+        ..RunSetup::default()
+    };
+    let scenario = Scenario::Status { effect, setup };
     let (shown, refused) = played(&content, scenario, SHOWN_TWICE);
     assert_eq!(refused, None);
     let holds = |shown: &LiveShown| shown.statuses.contains(&effect);
@@ -142,7 +140,6 @@ fn who_bears_a_status_is_asked_once() {
     let mut page = TallPage::of(&mut editor, of);
     let asked =
         |page: &TallPage, name: &str| page.drawn.0.iter().filter(|(text, _)| text == name).count();
-    assert!(page.drawn.rect("Restart").is_some(), "it can be played");
     assert_eq!(asked(&page, "a new character"), 1);
     let hero = editor.name_of(&path("body", "hero"));
     page.click_on(&mut editor, "a new character");
@@ -166,7 +163,7 @@ fn what_players_read_of_a_skill_stands_after_all_that_works_its_preview() {
     let mut editor = support::open(game().row("skill", "trick", skill), &scratch);
     let of = EditorPage::for_row(SkillDef::TABLE, &path("skill", "trick"));
     let page = TallPage::of(&mut editor, of);
-    let down = ["Preview", "Loop", "Restart", "Players will read"];
+    let down = ["Preview", "Pause", "Weather", "Players will read"];
     let down = down.map(|part| page.drawn.at(part).y);
     assert!(down.is_sorted(), "{down:?}");
 }
@@ -241,7 +238,7 @@ fn a_skill_is_aimed_and_used_on_whom_it_is_for_over_and_over() {
         let skill = content
             .by_path::<SkillDef>(&path("skill", "trick"))
             .expect("the skill");
-        let (shown, refused) = played(&content, Scenario::Skill { skill }, Seconds(12.0));
+        let (shown, refused) = played(&content, used(skill), Seconds(12.0));
         assert_eq!(refused, None, "{what}");
         let last = shown.last().expect("a frame");
         assert_eq!(last.actors.len(), stand, "{what}: those there");
@@ -263,7 +260,7 @@ fn a_skill_is_aimed_and_used_on_whom_it_is_for_over_and_over() {
     let skill = content
         .by_path::<SkillDef>(&path("skill", "trick"))
         .expect("the skill");
-    let (shown, refused) = played(&content, Scenario::Skill { skill }, Seconds(4.0));
+    let (shown, refused) = played(&content, used(skill), Seconds(4.0));
     assert_eq!(refused, None);
     let still = |shown: &LiveShown| shown.effects.is_empty() && shown.pops.is_empty();
     assert!(
@@ -293,7 +290,7 @@ fn leaping(range: f64) -> (Content, SkillId) {
 fn every_round_of_a_skill_is_shown_as_the_first() {
     for range in [4.0, 12.0] {
         let (content, skill) = leaping(range);
-        let (shown, refused) = played(&content, Scenario::Skill { skill }, Seconds(24.0));
+        let (shown, refused) = played(&content, used(skill), Seconds(24.0));
         assert_eq!(refused, None);
         let aims = |shown: &LiveShown| !shown.effects.is_empty();
         let begun: Vec<usize> = (1..shown.len())
@@ -317,29 +314,34 @@ fn every_round_of_a_skill_is_shown_as_the_first() {
     }
 }
 
+/// A paused preview stands as it was, however long, and goes on from there.
 #[test]
-fn a_preview_loops_and_waits_as_it_is_told_to() {
+fn a_paused_preview_goes_on_from_where_it_stood() {
     let (content, skill) = leaping(4.0);
-    let uses = |looped, delay| {
-        let rounds = Rounds {
-            looped,
-            delay: Seconds(delay),
-        };
-        let skill = Scenario::Skill { skill };
-        let (shown, _) = played_in(rounds, &content, skill, Seconds(20.0));
-        let last = shown.last().expect("a frame");
-        let went = (shown[0].actors.iter().zip(&last.actors))
-            .map(|(began, ended)| began.now.position.pos.distance_to(ended.now.position.pos))
-            .fold(0.0, f64::max);
-        let aimed = begins(shown.iter().map(|shown| !shown.effects.is_empty()));
-        (aimed, went)
+    let mut live = LiveWorld::build(&content, &used(skill), (0, START)).expect("the scene is set");
+    let stood = |live: &mut LiveWorld| {
+        let shown = live.shown();
+        let actors = shown.actors.iter();
+        let stood: Vec<_> = actors.map(|actor| actor.now.position.pos).collect();
+        (stood, shown.effects.len())
     };
-    let (once, went) = uses(false, 1.0);
-    assert_eq!(once, 1);
-    assert!(went > 2.0, "they stay where they leapt to");
-    let (soon, _) = uses(true, 1.0);
-    let (later, _) = uses(true, 6.0);
-    assert!(soon > later && later > 1, "{soon} and {later} times");
+    let aimed_at = |live: &mut LiveWorld, mut now: UnixMillis| loop {
+        now = now.after(FRAME);
+        live.play(&content, now).expect("it goes on");
+        if !live.shown().effects.is_empty() {
+            return now;
+        }
+    };
+    let now = aimed_at(&mut live, START);
+    let before = stood(&mut live);
+    let later = now.after(Seconds(60.0));
+    live.hold(later);
+    assert_eq!(stood(&mut live), before);
+    live.play(&content, later.after(FRAME)).expect("it goes on");
+    let (after, aims) = stood(&mut live);
+    assert_eq!(aims, before.1, "still in the same round");
+    let far = (before.0.iter().zip(&after)).map(|(before, after)| before.distance_to(*after));
+    assert!(far.fold(0.0, f64::max) < 1.0);
 }
 
 /// How large a picture of a damage type is drawn, then drawn anew, so that each is told from the

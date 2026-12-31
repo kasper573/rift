@@ -48,7 +48,6 @@ use ui::{face, panel, space, theme, words};
 pub use self::rows::show_rows_tab;
 use crate::app::{Editor, PlacePick};
 use crate::does::follow_input;
-use crate::does::run::PlayerPlace;
 use crate::findings;
 use crate::forms::{
     self, AbsentPart, FormAction, FormChange, FormCx, FormState, LaidFields, MadeLast, PageTerms,
@@ -86,7 +85,6 @@ pub(crate) fn show_row_tab(editor: &mut Editor, ui: &mut Ui, table: &str, key: &
         ui.set_min_height(ui.available_height());
         preview::heading(editor, ui, table);
         preview::show(editor, ui, table, key);
-        crate::does::run::player(editor, ui, table, key, PlayerPlace::UnderPreview);
         preview::reads(editor, ui, table, key);
     });
 }
@@ -550,7 +548,7 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, (table, key): (&str, &str), stretc
         if table == MemoryListDef::TABLE {
             memories::of_list(editor, ui, key);
         }
-        crate::does::run::player(editor, ui, table, key, PlayerPlace::EndOfPage);
+        crate::does::run::at_end_of_page(editor, ui, table, key);
     }
 }
 

@@ -227,12 +227,6 @@ pub enum Shelf {
     Places,
 }
 
-/// Whether an area is built of what `table` holds, which its cards put there.
-pub(crate) fn is_built_of(table: &str) -> bool {
-    let shelves = [Shelf::Build, Shelf::Things];
-    shelves.iter().any(|shelf| shelf.tables().contains(&table))
-}
-
 impl Shelf {
     /// The content types whose files are cards of the shelf, in the order it lists them.
     pub fn tables(self) -> &'static [&'static str] {

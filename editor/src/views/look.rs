@@ -22,7 +22,6 @@ use ui::{chip, controls, ends, face, form, panel, sheet, space, theme};
 
 use super::{ViewMap, look_paste, spreadsheet};
 use crate::app::Editor;
-use crate::does::{self, run::PlayerPlace};
 use crate::forms::{self, FormCx, Standing, name_of_thing};
 use crate::names::in_words;
 use crate::picker;
@@ -150,7 +149,6 @@ pub(crate) fn shown_beside<Row: ContentFile>(
     panel::scrolled(ui, |ui| {
         crate::shell::preview_heading(ui);
         row_form::preview::show(editor, ui, Row::TABLE, key);
-        does::run::player(editor, ui, Row::TABLE, key, PlayerPlace::UnderPreview);
         space::group(ui);
         under(editor, ui, &row);
     });

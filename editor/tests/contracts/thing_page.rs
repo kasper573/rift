@@ -878,7 +878,7 @@ fn a_shaders_page_plays_it_where_it_draws_an_effect_and_says_where_any_other_sho
         editor.open_path(&path("shader", name));
         let drawn = Window::new(1600.0).frame(&mut editor, Vec::new());
         assert_eq!(
-            drawn.any(|text| text == "Played on"),
+            drawn.any(|text| text == "Pause"),
             plays,
             "{name}: {drawn:?}"
         );

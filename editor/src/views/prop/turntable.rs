@@ -18,6 +18,7 @@ use crate::app::Editor;
 use crate::import::model::{Face, Model};
 use crate::keymap::EditorKey;
 use crate::shown::{self, ShownHandle, ShownPreview};
+use crate::views::options;
 
 /// How close to a handle, in points, the pointer takes it.
 const GRIP: f32 = 10.0;
@@ -34,7 +35,19 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, size: Ve
         return;
     };
     super::ensure_view(editor, key);
+    let beside_it = editor
+        .loaded()
+        .filter(|_| editor.views.toggles.person)
+        .map(|content| {
+            let side = super::model_bounds(editor, key).map_or(0.0, |(_, max)| f64::from(max.x));
+            (content, Meters(side.max(0.0) + ARMS_REACH.0))
+        });
+    let reach = super::reach_of(editor, key);
+    let beside = (beside_it.as_ref()).map_or(0.0, |(content, aside)| {
+        stage::beside_a_person(content, *aside)
+    });
     let mut state = std::mem::take(&mut editor.views.prop.views.view_mut(key).stage);
+    state.seen_from(stage::framing(reach.max(beside)));
     let turntable = stage::turntable(
         editor,
         ui,
@@ -78,18 +91,10 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, size: Ve
         preview.handles = place_effects(editor, &over, key, row, &turntable);
     }
     shown::preview(ui.ctx(), preview);
-    let content = editor
-        .project
-        .as_ref()
-        .and_then(|project| project.content.clone());
-    let person = content
-        .filter(|_| editor.views.toggles.person)
-        .map(|content| {
-            let side = super::model_bounds(editor, key).map_or(0.0, |(_, max)| f64::from(max.x));
-            stage::person(&content, Meters(side.max(0.0) + ARMS_REACH.0))
-        });
+    let person = beside_it.map(|(content, aside)| stage::person(&content, aside));
     let cast = person.into_iter().collect();
-    turntable.stand(editor, ui, cast, stage::StageLight::default());
+    let lit = options::light(editor, turntable.canvas.area());
+    turntable.stand(editor, ui, cast, lit);
 }
 
 /// The points its effects play at, each a handle to drag on the model, by what each effect is

@@ -1,5 +1,7 @@
-//! What a thing does, played on its page: a talk gone through with the game's own keys, a node at
-//! a time and from the top again, with nothing written by it.
+//! What a thing does, played on its page over and over: a talk gone through with the game's own
+//! keys, with nothing written by it.
+
+use std::time::Duration;
 
 use editor::app::Editor;
 use editor::project::ContentEdit;
@@ -65,22 +67,25 @@ impl Played {
         self.press(editor, shortcut.logical_key, shortcut.modifiers);
     }
 
-    fn click(&mut self, editor: &mut Editor, button: &str) {
-        let shown = self.player.buttons.iter();
-        let at = shown
-            .filter(|shown| shown.label == button && shown.shows)
-            .map(|shown| shown.rect.center())
-            .next()
-            .unwrap_or_else(|| panic!("{button} is a button of the play in sight"));
+    fn click(&mut self, editor: &mut Editor, at: egui::Pos2) {
         for events in support::click(at) {
             self.run(editor, events);
         }
         self.after(editor, Vec::new());
     }
 
-    fn buttons(&self) -> Vec<&str> {
-        let buttons = self.player.buttons.iter();
-        buttons.map(|button| button.label).collect()
+    /// Has the preview show `picked` of what it can.
+    fn show(&mut self, editor: &mut Editor, picked: &str) {
+        self.click(editor, self.drawn.following("Shows", IDLE));
+        self.click(editor, self.drawn.choice(picked));
+    }
+
+    /// Draws frames that take `time` between them.
+    fn wait(&mut self, editor: &mut Editor, time: Duration) {
+        for _ in 0..WAITED_IN {
+            self.frames.pass(time / WAITED_IN);
+            self.run(editor, Vec::new());
+        }
     }
 
     /// Who speaks in the conversation of the play, the line on show and the answers under it.
@@ -117,12 +122,20 @@ impl Played {
     }
 }
 
+/// What a creature's preview shows until something else is picked.
+const IDLE: &str = "idle";
+const TALKED_TO: &str = "When talked to";
+/// In how many frames a wait is drawn: a frame counts no more than a moment.
+const WAITED_IN: u32 = 40;
+/// Longer than a preview rests between its rounds.
+const REST: Duration = Duration::from_millis(1500);
+
 fn key_of(node: &str) -> &str {
     node.strip_prefix("/script/nodes/").unwrap_or(node)
 }
 
 #[test]
-fn a_talk_is_played_on_its_page_by_the_games_keys_node_by_node_and_writes_nothing() {
+fn a_talk_is_played_on_its_page_by_the_games_keys_over_and_over_and_writes_nothing() {
     let scratch = tempfile::tempdir().expect("scratch");
     let says = |text: &str| json!({ "dialogue": { "text": text } });
     let talks = json!({ "script": script(json!({
@@ -149,18 +162,21 @@ fn a_talk_is_played_on_its_page_by_the_games_keys_node_by_node_and_writes_nothin
     let folder = scratch.path().join("game");
     let before = support::bytes_under(&folder);
     let mut played = Played::of(&mut editor, path("npc", "bram"));
-    assert_eq!(played.buttons(), ["Play", "Step", "Restart"]);
-    assert_eq!(played.said(), None, "nothing plays until it is asked to");
+    assert_eq!(played.said(), None, "at rest until it is to talk");
 
-    played.press(&mut editor, Key::F8, Modifiers::NONE);
-    assert_eq!(played.buttons()[0], "Stop", "the play is on");
+    played.show(&mut editor, TALKED_TO);
     assert_eq!(played.said(), Some(("bram", "One.", vec![])));
     assert_eq!(played.node(), Some("one"));
     let has_keys = |played: &Played| {
         let talk = played.player.conversation.as_ref();
         talk.is_some_and(|talk| talk.has_keys)
     };
-    assert!(has_keys(&played), "the conversation has the keys");
+    assert!(!has_keys(&played), "the keys stay with the page");
+    played.click(&mut editor, played.drawn.at("One."));
+    assert!(
+        has_keys(&played),
+        "a press on the conversation gives it the keys"
+    );
 
     played.game_key(&mut editor, InputAction::Advance);
     assert_eq!(
@@ -179,21 +195,15 @@ fn a_talk_is_played_on_its_page_by_the_games_keys_node_by_node_and_writes_nothin
 
     played.game_key(&mut editor, InputAction::Advance);
     assert_eq!(played.said(), None, "the talk is over after its last line");
-    assert_eq!(played.buttons()[0], "Play", "and the play with it");
-
-    assert_eq!(played.walked(), []);
-    played.click(&mut editor, "Step");
-    assert_eq!(played.said(), Some(("bram", "One.", vec![])));
-    played.click(&mut editor, "Step");
+    played.wait(&mut editor, REST);
     assert_eq!(
         played.said(),
-        Some(("bram", "Two.", vec!["Yes", "No"])),
-        "a step goes one node on"
+        Some(("bram", "One.", vec![])),
+        "and begins again after a rest"
     );
-    assert!(
-        has_keys(&played),
-        "a press on a button leaves the keys with the talk"
-    );
+
+    played.click(&mut editor, played.drawn.at("One."));
+    played.game_key(&mut editor, InputAction::Advance);
     played.game_key(&mut editor, InputAction::Choice1);
     for typing in [true, false] {
         let talk = played.player.conversation.as_ref();
@@ -205,22 +215,18 @@ fn a_talk_is_played_on_its_page_by_the_games_keys_node_by_node_and_writes_nothin
         }
     }
 
-    played.click(&mut editor, "Restart");
-    assert_eq!(
-        played.said(),
-        Some(("bram", "One.", vec![])),
-        "from the top again"
-    );
+    played.press(&mut editor, Key::F8, Modifiers::NONE);
     played.game_key(&mut editor, InputAction::Advance);
-    played.game_key(&mut editor, InputAction::Choice1);
-    assert_eq!(
-        played.said(),
-        Some(("bram", "Good.", vec![])),
-        "the game's keys play on, whatever was stepped before"
-    );
+    played.wait(&mut editor, REST);
+    assert_eq!(played.said(), None, "paused, nothing begins again");
+    played.press(&mut editor, Key::F8, Modifiers::NONE);
+    played.wait(&mut editor, REST);
+    assert_eq!(played.said(), Some(("bram", "One.", vec![])));
+
+    played.click(&mut editor, played.drawn.at("One."));
+    assert!(has_keys(&played));
     played.press(&mut editor, Key::Escape, Modifiers::NONE);
-    assert_eq!(played.said(), None, "the key that cancels ends the play");
-    assert_eq!(played.buttons()[0], "Play");
+    assert!(!has_keys(&played), "the key that cancels gives the keys up");
 
     support::written(&mut editor);
     assert!(
@@ -255,9 +261,14 @@ fn a_play_asked_for_right_after_an_edit_begins_once_the_area_stands_with_it() {
     })
     .expect("its fields are there");
     editor.try_apply(edit).expect("it reads");
-    played.run(&mut editor, support::key(Key::F8, Modifiers::NONE));
+    let shows = played.drawn.following("Shows", IDLE);
+    for events in support::click(shows) {
+        played.run(&mut editor, events);
+    }
     played.run(&mut editor, Vec::new());
-    assert_eq!(played.buttons()[0], "Stop", "it is on its way");
+    for events in support::click(played.drawn.choice(TALKED_TO)) {
+        played.run(&mut editor, events);
+    }
     assert_eq!(played.said(), None, "the area is yet to stand");
     support::come(&editor.work.clone(), "the play", || {
         editor.poll_project();
@@ -282,9 +293,8 @@ fn a_talk_with_someone_hostile_is_told_to_be_one_nobody_has() {
     let game = support::game_from(Game::new()).npc("bram", 8.0, talks);
     let mut editor = support::open(game, &scratch);
     let mut played = Played::of(&mut editor, path("npc", "bram"));
-    played.press(&mut editor, Key::F8, Modifiers::NONE);
+    played.show(&mut editor, TALKED_TO);
     let why = "None of this is said: nobody can talk with someone hostile";
     assert!(played.drawn.rect(why).is_some(), "{:?}", played.drawn);
     assert_eq!(played.said(), None);
-    assert_eq!(played.buttons()[0], "Play", "nothing of it is on");
 }

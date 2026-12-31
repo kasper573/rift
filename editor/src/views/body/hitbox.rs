@@ -30,11 +30,6 @@ impl HitboxHandles {
     pub fn dragging(&self) -> bool {
         self.drag.is_some()
     }
-
-    /// Drops the drag under way, for a stage no longer showing the hitbox.
-    pub(crate) fn let_go(&mut self) {
-        self.drag = None;
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

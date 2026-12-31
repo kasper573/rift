@@ -10,14 +10,14 @@ use engine::core::ground::HousedIn;
 use engine::core::jobs::Handoff;
 use engine::core::math::{Offset, Pos};
 use engine::core::render::WorldPlace;
-use engine::core::units::{Degrees, HourOfDay, Meters, Radians};
+use engine::core::units::{Degrees, HourOfDay, Meters};
 use engine::core::work::{WorkKind, WorkStep, WorkTask, off_frame};
 use engine::systems::area::practice::PRACTICE_SIZE;
 use engine::systems::area::{self, Kept, Picture, Pictured, Weather};
 use ui::egui::{self, Color32, Pos2, Rect, Stroke, Ui, UiBuilder};
 use ui::face::TextRole;
 use ui::glyph::{self, Mark};
-use ui::{chip, ends, ink, theme};
+use ui::{ink, theme};
 
 use std::collections::BTreeMap;
 
@@ -35,13 +35,13 @@ use super::area::camera::{self, AreaCanvas, CameraFreedom, CameraRoom, LENS, Orb
 use super::area::viewport::{
     AlwaysShows, Ghost, PlayedEffect, Request, StageClip, StageLayers, StandingActor, StandingProp,
 };
-use super::rounds::Rounds;
 use crate::app::Editor;
 use crate::project::Project;
 use crate::stage::live::{Framed, LiveShown};
+use crate::views::options::PreviewLights;
 
-/// How fast a stage turns on its own.
-const TURN: Degrees = Degrees(24.0);
+/// The least a stage frames, in metres: what is smaller is seen as small as it is.
+const SMALLEST: f64 = 0.25;
 const YAW: Degrees = Degrees(30.0);
 /// How much more than the body the stage of one shows: what stands over the picture has its room
 /// above and below it.
@@ -122,75 +122,37 @@ impl StagePicture {
 
 /// What every stage of the editor shows, the same in every tab for as long as the editor runs.
 pub struct StageToggles {
-    /// Whether stages turn on their own until the pointer takes them.
-    pub turning: bool,
-    pub hitbox: bool,
-    /// Whether the points something hangs from are drawn over a body.
-    pub grips: bool,
     /// Whether the game's player stands beside a prop, for its size.
     pub person: bool,
     pub muted: bool,
-    pub rounds: Rounds,
+    /// The thing whose preview is paused: any other plays.
+    paused: Option<String>,
+    pub lights: PreviewLights,
 }
 
 impl Default for StageToggles {
     fn default() -> StageToggles {
         StageToggles {
-            turning: false,
-            hitbox: true,
-            grips: true,
             person: true,
             muted: true,
-            rounds: Rounds::default(),
+            paused: None,
+            lights: PreviewLights::default(),
         }
     }
 }
 
-/// A chip labelled `label` flipping `on`.
-pub fn toggle(ui: &mut Ui, label: &str, on: &mut bool) {
-    if chip::toggle(ui, label, *on).clicked() {
-        *on = !*on;
+impl StageToggles {
+    pub(crate) fn is_paused(&self, key: &str) -> bool {
+        self.paused.as_deref() == Some(key)
     }
-}
 
-/// What a stage can be asked to show, as a chip in its view's bar.
-#[derive(Clone, Copy)]
-pub enum StageToggle {
-    Turning,
-    Hitbox,
-    Grips,
-    Person,
-}
+    pub(crate) fn pause(&mut self, key: &str) {
+        self.paused = Some(key.to_owned());
+    }
 
-/// The bar under a stage view: at its far end what `beside` adds and returns, with the `shown` stage
-/// toggles after it.
-pub fn bar<T>(
-    ui: &mut Ui,
-    toggles: &mut StageToggles,
-    shown: &[StageToggle],
-    beside: impl FnOnce(&mut Ui) -> T,
-) -> T {
-    let bar = ui.horizontal(|ui| {
-        let ((), added) = ends::show(
-            ui,
-            toggles,
-            |_, _| (),
-            |toggles, ui| {
-                let added = beside(ui);
-                for toggle_of in shown {
-                    match toggle_of {
-                        StageToggle::Turning => toggle(ui, "turning", &mut toggles.turning),
-                        StageToggle::Hitbox => toggle(ui, "hitbox", &mut toggles.hitbox),
-                        StageToggle::Grips => toggle(ui, "hands", &mut toggles.grips),
-                        StageToggle::Person => toggle(ui, "person", &mut toggles.person),
-                    }
-                }
-                added
-            },
-        );
-        added
-    });
-    bar.inner
+    pub(crate) fn play(&mut self) {
+        self.paused = None;
+    }
 }
 
 /// What a view's stage keeps from frame to frame: where its camera looks from, how far from there
@@ -291,8 +253,6 @@ pub fn turntable(
     let stands = state.picture(editor.project.as_ref()?, pictured);
     let picture = shown_or_told(editor, ui, &painter, rect, stands)?;
     let whole = show_picture(editor, ui, &painter, rect, view_key);
-    let dt = ui.input(|i| i.stable_dt).min(0.1);
-    let yaw = state.camera.yaw;
     let room = CameraRoom {
         area: &picture.area,
         height: rect.height(),
@@ -301,16 +261,9 @@ pub fn turntable(
     };
     (editor.views.camera).navigate(ui, &response, &mut state.camera, room);
     let toggles = &mut editor.views.toggles;
-    if state.camera.yaw != yaw {
-        toggles.turning = false;
-    }
     if response.double_clicked() {
         state.camera.target = state.home.target;
         state.camera.lift = state.home.lift;
-    }
-    if toggles.turning {
-        spin(&mut state.camera, dt);
-        ui.ctx().request_repaint();
     }
     mute_button(ui, rect, toggles);
     let mut camera = state.camera;
@@ -459,6 +412,13 @@ pub fn standing(
     }
 }
 
+/// How far round the middle of the stage whoever `person` stands `aside` of it takes up.
+pub(crate) fn beside_a_person(content: &Content, aside: Meters) -> f64 {
+    let class = player::def(content).first_class().get(content);
+    let hitbox = class.look.resolve(content).hitbox(content).0;
+    (aside.0 + hitbox.radius.0).hypot(hitbox.height.0)
+}
+
 /// The game's player idling `aside` metres east of the middle of the stage, for the size of what
 /// stands there to be told by.
 pub fn person(content: &Content, aside: Meters) -> StandingActor {
@@ -500,7 +460,7 @@ pub fn framing(radius: f64) -> OrbitCamera {
         target: center(),
         yaw: YAW.radians(),
         pitch: PITCH.radians(),
-        distance: Meters((radius.max(0.5) / f64::from((LENS.radians().0 / 2.0).sin())).max(2.5)),
+        distance: Meters(radius.max(SMALLEST) / f64::from((LENS.radians().0 / 2.0).sin())),
         ..OrbitCamera::default()
     }
 }
@@ -515,11 +475,6 @@ pub(crate) fn framing_live(framed: Framed) -> OrbitCamera {
         lift: framed.lift,
         ..framing(framed.reach.0)
     }
-}
-
-/// Turns `camera` on by the frame's `dt` seconds.
-pub fn spin(camera: &mut OrbitCamera, dt: f32) {
-    camera.yaw = Radians(camera.yaw.0 + TURN.radians().0 * dt);
 }
 
 /// Draws the picture last rendered for `view_key` over `rect`, once it has shown all it is of,
@@ -587,7 +542,7 @@ fn tell_impossible(painter: &egui::Painter, rect: Rect, why: &str) {
         egui::StrokeKind::Inside,
     );
     let across = (rect.width() - 48.0).max(80.0);
-    let lines = [("The game's content can't show this", 26.0), (why, 20.0)].map(|(said, size)| {
+    let lines = [("Preview unavailable", 26.0), (why, 20.0)].map(|(said, size)| {
         let mut line = TextRole::Name.job(said, IMPOSSIBLE);
         for section in &mut line.sections {
             section.format.font_id.size = size;

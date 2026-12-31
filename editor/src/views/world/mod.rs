@@ -15,10 +15,6 @@ use engine::systems::area::terrain::TerrainDef;
 use engine::systems::area::weather::WeatherDef;
 use engine::systems::liquid::LiquidDef;
 use serde_json::Value;
-use ui::controls;
-use ui::egui::{self, Ui};
-use ui::menu;
-use ui::menu::SteadyPopup;
 
 use crate::forms::{FieldOf, LaidFields, PageTerms};
 use crate::project::Project;
@@ -62,21 +58,4 @@ fn field_of<'s>(shape: &'s Value, name: &'s str) -> FieldOf<'s> {
         schema: schema::property(shape, name),
         required: schema::required(shape).contains(&name),
     }
-}
-
-/// The hour of the game's day a preview is lit at, picked among the day's hours.
-pub(crate) fn hour_of_day(ui: &mut Ui, hour: &mut f32) {
-    let said = format!("Hour: {:02}:00", hour.round() as u32 % 24);
-    let button = controls::dropdown(ui, said);
-    egui::Popup::menu(&button).show_steady(|ui| {
-        menu::list(260.0).show(ui, |ui| {
-            for at in 0..24_u8 {
-                let lit = hour.round() as u8 % 24 == at;
-                if ui.selectable_label(lit, format!("{at:02}:00")).clicked() {
-                    *hour = f32::from(at);
-                    ui.close();
-                }
-            }
-        });
-    });
 }

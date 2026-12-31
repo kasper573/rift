@@ -394,7 +394,11 @@ fn a_play_is_set_up_with_the_memories_it_comes_to() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(village(), &scratch);
     let page_of = |editor: &mut Editor, thing: &str| {
-        TallPage::of(editor, EditorPage::for_row("npc", &path("npc", thing)))
+        let of = EditorPage::for_row("npc", &path("npc", thing));
+        let mut page = TallPage::of(editor, of);
+        page.click(editor, page.drawn.following("Shows", "idle"));
+        page.click(editor, page.drawn.choice("When talked to"));
+        page
     };
     let mut page = page_of(&mut editor, "miller");
     let none = page.drawn.following("Memories", "none");

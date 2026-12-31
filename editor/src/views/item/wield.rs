@@ -8,212 +8,192 @@ use engine::systems::actor::stance::{StanceId, StanceRow};
 use engine::systems::actor::{ActorModel, Appearance, BodyDef, held};
 use engine::systems::area::Pictured;
 use engine::systems::item::{Grip, ItemDef, Wear};
-use ui::egui::{self, Ui, Vec2};
-use ui::{controls, face, form, link};
+use ui::egui::{Ui, Vec2};
+use ui::{controls, face, link};
 
 use super::{grip, propose};
 use crate::app::Editor;
-use crate::does::run;
 use crate::play;
 use crate::project::ContentEdit;
 use crate::shown::{self, ShownPreview};
 use crate::views::area::viewport::{StageClip, StandingProp};
 use crate::views::body::motion::PlayedMotion;
-use crate::views::cues::{self, Scrub};
+use crate::views::cues::Scrub;
+use crate::views::options;
 use crate::views::stage::{self, StageState};
-use crate::views::steps;
-
-const ASKED: f32 = 190.0;
 
 /// What the stage of a held item shows: a body, by its path, in a stance by its word, playing
 /// anything it plays.
+#[derive(Default)]
 pub struct WieldView {
     pub body: Option<String>,
-    pub stance: Option<String>,
+    /// The stance it is held in, once one is picked: the one its category has until then.
+    pub stance: Option<Option<String>>,
     pub shown: PlayedMotion,
-    /// Held still until a clip is asked for or played: a grip is fitted on a hand that stays.
     pub scrub: Scrub,
+    /// Whether a handle of its grip is held: the hand stands still for it to be fitted on.
+    gripped: bool,
     /// The stage, once a body is stood on it, framing as much as that body is tall.
     pub stage: Option<StageState>,
 }
 
-impl Default for WieldView {
-    fn default() -> WieldView {
-        WieldView {
-            body: None,
-            stance: None,
-            shown: PlayedMotion::default(),
-            scrub: Scrub::still(),
-            stage: None,
+/// What a held item is shown by: the bodies that can hold it, each with what it is called, and which
+/// of them does, in what stance.
+struct HeldBy {
+    content: Content,
+    bodies: Vec<(String, String)>,
+    body: String,
+    stance: Option<String>,
+    grip: Grip,
+}
+
+impl HeldBy {
+    fn of(editor: &mut Editor, key: &str, row: &ItemDef) -> Option<HeldBy> {
+        let category = super::category_of(editor, row);
+        let (stance, grip) = category
+            .as_deref()
+            .and_then(|category| row.wear_as(category))
+            .and_then(Wear::grasp)
+            .map(|(stance, grip)| (stance, *grip))?;
+        let stance = editor.reader()?.path_of(stance)?.to_owned();
+        let content = editor.loaded()?;
+        let bodies: Vec<(String, String)> = content
+            .table::<BodyDef>()
+            .iter()
+            .filter(|(id, _)| {
+                let model = ActorModel::loaded(&content, *id);
+                model.is_some_and(|model| !model.hands().is_empty())
+            })
+            .map(|(id, _)| id.path(&content).to_owned())
+            .map(|path| (path.clone(), editor.name_of(&path)))
+            .collect();
+        let played = play::played_body(editor, &content);
+        let known = |path: &String| bodies.iter().any(|(known, _)| known == path);
+        let view = &editor.views.item.view_mut(key).wield;
+        let picked = view.body.clone().filter(known);
+        let body = picked
+            .or_else(|| Some(played).filter(known))
+            .or_else(|| bodies.first().map(|(path, _)| path.clone()))?;
+        let stance = view.stance.clone().unwrap_or(Some(stance));
+        Some(HeldBy {
+            content,
+            bodies,
+            body,
+            stance,
+            grip,
+        })
+    }
+
+    fn model(&self) -> Option<&ActorModel> {
+        let body = self.content.by_path::<BodyDef>(&self.body)?;
+        ActorModel::loaded(&self.content, body)
+    }
+
+    fn stance_id(&self) -> Option<StanceId> {
+        self.content.by_path::<StanceRow>(self.stance.as_deref()?)
+    }
+}
+
+impl WieldView {
+    /// Has whoever holds the item move so.
+    pub(super) fn show(&mut self, motion: PlayedMotion) {
+        if motion != self.shown {
+            self.shown = motion;
+            self.scrub.restart();
         }
     }
 }
 
-pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef) {
-    let category = super::category_of(editor, row);
-    let Some((stance, grip)) = category
-        .as_deref()
-        .and_then(|category| row.wear_as(category))
-        .and_then(Wear::grasp)
-        .map(|(stance, grip)| (stance, *grip))
-    else {
-        return;
-    };
-    let Some(reader) = editor.reader() else {
-        return;
-    };
-    let stance_path = reader.path_of(stance).unwrap_or_default().to_owned();
-    stage_side(editor, ui, key, &stance_path, grip);
+/// How whoever holds the item can move, each with what it is called.
+pub(super) fn motions(
+    editor: &mut Editor,
+    key: &str,
+    row: &ItemDef,
+) -> Vec<(PlayedMotion, String)> {
+    let held = HeldBy::of(editor, key, row);
+    let choices = held.as_ref().and_then(HeldBy::model);
+    let choices = choices.map_or_else(Vec::new, |model| PlayedMotion::every(model, None));
+    let named = choices.into_iter();
+    named
+        .map(|choice| {
+            let label = choice.label().to_owned();
+            (choice, label)
+        })
+        .collect()
 }
 
-/// The body holding the item on the stage, in the chosen stance and clip.
-fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, grip: Grip) {
-    let Some(content) = editor.loaded() else {
+/// The rows that pick who holds the item and in what stance, and what is told of how it is held.
+pub fn options(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef) {
+    let Some(mut held) = HeldBy::of(editor, key, row) else {
         return;
     };
-    let bodies: Vec<(String, &ActorModel)> = content
-        .table::<BodyDef>()
-        .iter()
-        .filter_map(|(id, _)| {
-            let model = ActorModel::loaded(&content, id)?;
-            (!model.hands().is_empty()).then(|| (id.path(&content).to_owned(), model))
-        })
+    let bodies = std::mem::take(&mut held.bodies);
+    options::pick(ui, "On", &bodies, &mut held.body);
+    let stances = held.content.table::<StanceRow>().iter().map(|(id, def)| {
+        let path = id.path(&held.content).to_owned();
+        (Some(path), def.shown_name().to_owned())
+    });
+    let stances: Vec<(Option<String>, String)> = std::iter::once((None, "none".to_owned()))
+        .chain(stances)
         .collect();
-    let played = play::played_body(editor, &content);
-    let names: Vec<String> = bodies
-        .iter()
-        .map(|(path, _)| editor.name_of(path))
-        .collect();
-    let stances = content.table::<StanceRow>();
-    let stance_named = |path: &str| {
-        let id = content.by_path::<StanceRow>(path);
-        id.map_or_else(String::new, |id| id.get(&content).shown_name().to_owned())
-    };
-    let body_named = |path: &str| {
-        let at = bodies.iter().position(|(known, _)| known == path);
-        at.map_or("", |at| names[at].as_str())
-    };
-    let plays = run::setup_of(editor, ui, ItemDef::TABLE, key);
-    let player = plays.map(|setup| steps::run::body_of(&content, &setup));
-    let player = player.map(|body| body.path(&content).to_owned());
-    let view = &editor.views.item.view_mut(key).wield;
-    let known = |path: &String| bodies.iter().any(|(known, _)| known == path);
-    let own = player.clone().filter(known);
-    // Whoever plays with the item is who holds it.
-    let is_picked = own.is_none();
-    let mut body_path = own
-        .or_else(|| view.body.clone().filter(known))
-        .or_else(|| Some(played).filter(known))
-        .or_else(|| bodies.first().map(|(path, _)| path.clone()));
-    let mut stance = view.stance.clone().or_else(|| Some(stance_path.to_owned()));
-    let mut shown = view.shown.clone();
-    let Some((_, model)) = body_path
-        .as_ref()
-        .and_then(|path| bodies.iter().find(|(known, _)| known == path))
-    else {
-        let size = crate::stage::size(ui);
+    options::pick(ui, "Stance", &stances, &mut held.stance);
+    let view = &mut editor.views.item.view_mut(key).wield;
+    view.body = Some(held.body.clone());
+    view.stance = Some(held.stance.clone());
+    let made = (held.stance_id()).map_or_else(Vec::new, |id| made_of(&held.content, id));
+    if let Some(row) = held.stance.as_deref().filter(|_| !made.is_empty()) {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(face::small_faint(made.join(" · ")));
+            let link = controls::link(ui, "Change it in the rules");
+            if let Some(press) = link::pressed(&link) {
+                editor.follow(press, |editor| editor.open_row(StanceRow::TABLE, row));
+            }
+        });
+    }
+    if let Some(grip) = proposed(ui, &held.content, key, &held.grip) {
+        grip_by(editor, key, grip);
+    }
+}
+
+/// The body holding the item on the stage, in the chosen stance and motion.
+pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef, size: Vec2) {
+    let Some(by) = HeldBy::of(editor, key, row) else {
         stage::impossible(ui, size, "No body in the game has hands to hold it.");
         return;
     };
-    let choices = PlayedMotion::every(model, None);
-    let on_whom = |ui: &mut Ui| {
-        controls::combo(("wield-body", key))
-            .selected_text(body_path.as_deref().map(body_named).unwrap_or_default())
-            .width(ASKED)
-            .show_ui(ui, |ui| {
-                for ((path, _), name) in bodies.iter().zip(&names) {
-                    ui.selectable_value(&mut body_path, Some(path.clone()), name);
-                }
-            });
+    let (Some(model), content, grip) = (by.model(), &by.content, by.grip) else {
+        return;
     };
-    let stance_of = |path: Option<&str>| content.by_path::<StanceRow>(path?);
-    let mut taken = None;
-    egui::Panel::bottom("wield options")
-        .show_separator_line(false)
-        .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 6)))
-        .show(ui, |ui| {
-            form::hint(ui, cues::KEYS);
-            if is_picked {
-                form::kv(ui, "On", on_whom);
-            }
-            form::kv(ui, "Stance", |ui| {
-                let held = stance.as_deref();
-                controls::combo(("wield-stage-stance", key))
-                    .selected_text(held.map_or_else(|| "none".to_owned(), stance_named))
-                    .width(ASKED)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut stance, None, "none");
-                        for (id, def) in stances.iter() {
-                            let path = id.path(&content).to_owned();
-                            ui.selectable_value(&mut stance, Some(path), def.shown_name());
-                        }
-                    });
-            });
-            form::kv(ui, "Motion", |ui| {
-                controls::combo(("wield-shown", key))
-                    .selected_text(shown.label())
-                    .width(ASKED)
-                    .show_ui(ui, |ui| {
-                        for choice in &choices {
-                            ui.selectable_value(&mut shown, choice.clone(), choice.label());
-                        }
-                    });
-            });
-            let made =
-                stance_of(stance.as_deref()).map_or_else(Vec::new, |id| made_of(&content, id));
-            if let Some(row) = stance.as_deref().filter(|_| !made.is_empty()) {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(face::small_faint(made.join(" · ")));
-                    let link = controls::link(ui, "Change it in the rules");
-                    if let Some(press) = link::pressed(&link) {
-                        editor.follow(press, |editor| editor.open_row(StanceRow::TABLE, row));
-                    }
-                });
-            }
-            if shown.motion.once() {
-                ui.horizontal(|ui| editor.views.toggles.rounds.options(ui));
-            }
-            taken = proposed(ui, &content, key, &grip);
-        });
-    let stance_id = stance_of(stance.as_deref());
-    let view = &mut editor.views.item.view_mut(key).wield;
-    if shown != view.shown {
-        view.shown = shown.clone();
-        view.scrub.restart();
-    }
-    if is_picked {
-        view.body = body_path.clone();
-    }
-    view.stance = stance.clone();
+    let stance_id = by.stance_id();
+    let paused = editor.views.toggles.is_paused(key);
+    let wield = &mut editor.views.item.view_mut(key).wield;
+    let shown = wield.shown.clone();
     let resolved = model.resolve(stance_id, &shown.motion, shown.pose, 0);
     let clip = Some((
         StageClip::played(model.rig(), resolved.played),
         resolved.length.millis(),
     ));
-    let rounds = editor.views.toggles.rounds;
-    cues::advance(
-        ui,
-        &mut editor.views.item.view_mut(key).wield.scrub,
-        clip.as_ref().map(|(_, length)| *length),
-        shown.motion.once().then_some(rounds),
-    );
-    let scrub = &editor.views.item.view_mut(key).wield.scrub;
-    let playhead = scrub.playhead;
-    let crossed = scrub.crossed(resolved.cues, resolved.length.millis());
+    if std::mem::take(&mut wield.gripped) || paused {
+        wield.scrub.stand();
+    } else {
+        let once = shown.motion.once();
+        wield.scrub.advance(ui, resolved.length.millis(), once);
+    }
+    let playhead = wield.scrub.playhead;
+    let crossed = (wield.scrub).crossed(resolved.cues, resolved.length.millis());
     let props: Vec<StandingProp> = content
         .by_path::<ItemDef>(key)
         .map(|item| {
-            let shown = held::listed(&content, model.hands().len(), &[item]).hands;
-            render::hung(&content, model, &shown)
+            let shown = held::listed(content, model.hands().len(), &[item]).hands;
+            render::hung(content, model, &shown)
                 .into_keys()
                 .filter_map(|at| {
                     let hand = model.hands().get(at.index())?;
-                    stage::prop_in_hand(&content, model, at, hand, item, &grip)
+                    stage::prop_in_hand(content, model, at, hand, item, &grip)
                 })
                 .collect()
         })
         .unwrap_or_default();
-    let size = Vec2::new(ui.available_width(), ui.available_height());
     let view_key = format!("wield:{key}");
     let kept = editor.views.item.view_mut(key).wield.stage.take();
     let mut state =
@@ -233,7 +213,7 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
                 grip::handles(&mut turntable.over(ui), turntable.rect, through, &grip);
             gripped = dragged;
             if handles.iter().any(|handle| handle.picked) {
-                editor.views.item.view_mut(key).wield.scrub.playing = false;
+                editor.views.item.view_mut(key).wield.gripped = true;
             }
             shown::preview(
                 ui.ctx(),
@@ -249,7 +229,7 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
         let held = clip.as_ref().map(|_| playhead.seconds());
         let holds = !props.is_empty();
         let mut standing = stage::standing(
-            &content,
+            content,
             (&Appearance::of(model.id()), &BTreeMap::new()),
             clip.map(|(clip, _)| clip),
             held,
@@ -257,19 +237,25 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
             props,
         );
         standing.layers = holds.then(|| stage::holding(model.id(), stance_id));
-        turntable.stand(editor, ui, vec![standing], stage::StageLight::default());
+        let lit = options::light(editor, turntable.canvas.area());
+        turntable.stand(editor, ui, vec![standing], lit);
     }
-    if let Some(gripped) = gripped.or(taken) {
-        let label = format!("Grip {}", editor.name_of(key));
-        editor.change(
-            ContentEdit::new(label).merging(),
-            key,
-            |item: &mut ItemDef| {
-                item.grip_by(gripped);
-                Ok(())
-            },
-        );
+    if let Some(grip) = gripped {
+        grip_by(editor, key, grip);
     }
+}
+
+/// Has the item at `key` held by `grip`.
+fn grip_by(editor: &mut Editor, key: &str, grip: Grip) {
+    let label = format!("Grip {}", editor.name_of(key));
+    editor.change(
+        ContentEdit::new(label).merging(),
+        key,
+        |item: &mut ItemDef| {
+            item.grip_by(grip);
+            Ok(())
+        },
+    );
 }
 
 /// The grip a press takes for the item at `key`, which has none yet, where something tells of one.

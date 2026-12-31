@@ -11,12 +11,11 @@ use engine::systems::actor::skeleton::ClipName;
 use ui::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use ui::glyph::{Icon, Mark, phosphor};
 use ui::input::NumberField;
-use ui::{controls, drag, face, sheet, space, theme};
+use ui::{controls, drag, sheet, space, theme};
 
 use super::BodyClip;
 use crate::app::Editor;
 use crate::import::elsewhere;
-use crate::keymap::EditorKey;
 use crate::names::title_of_file;
 use crate::picker;
 use crate::project::ContentEdit;
@@ -63,12 +62,12 @@ impl MarkOf {
 }
 
 /// What a strip keeps from frame to frame: the mark that is marked, the one being dragged with
-/// where it is, and whether a sound is being chosen for the playhead.
+/// where it is, and the moment a sound is being chosen for.
 #[derive(Default)]
 pub struct StripState {
     pub marked: Option<MarkOf>,
     drag: Option<(MarkOf, Millis)>,
-    choosing: bool,
+    choosing: Option<Millis>,
 }
 
 /// Every moment of `marks` with where it is.
@@ -138,17 +137,12 @@ pub(super) fn show(
         return;
     };
     let marks = row.marks.get(&clip.name).cloned().unwrap_or_default();
-    let mut changed = buttons(editor, ui, key, clip, &marks);
+    let mut changed = buttons(editor, ui, key, &marks);
     space::group(ui);
     changed = timeline(editor, ui, key, clip, &marks).or(changed);
     space::group(ui);
-    egui::ScrollArea::vertical()
-        .id_salt(("marks", key))
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            changed = table(editor, ui, key, clip, &marks).or(changed.take());
-            file(editor, ui, row, clip);
-        });
+    changed = table(editor, ui, key, clip, &marks).or(changed);
+    file(editor, ui, row, clip);
     if let Some(changed) = changed
         && changed != marks
     {
@@ -156,25 +150,11 @@ pub(super) fn show(
     }
 }
 
-fn buttons(
-    editor: &mut Editor,
-    ui: &mut Ui,
-    key: &str,
-    clip: &BodyClip,
-    marks: &ClipMarks,
-) -> Option<ClipMarks> {
+fn buttons(editor: &mut Editor, ui: &mut Ui, key: &str, marks: &ClipMarks) -> Option<ClipMarks> {
     let mut changed = None;
     ui.horizontal_wrapped(|ui| {
         let view = editor.views.body.views.view_mut(key);
         let at = view.scrub.playhead;
-        let word = if view.scrub.goes_on() {
-            "Pause"
-        } else {
-            "Play"
-        };
-        if controls::keyed(ui, word, Some(&EditorKey::PlayPreview.cap()), true).clicked() {
-            view.scrub.turn();
-        }
         if controls::marked(ui, Mark::Plus, "Hit").clicked() {
             view.strip.marked = Some(MarkOf::Hit);
             changed = Some(moved(marks, MarkOf::Hit, at));
@@ -185,33 +165,21 @@ fn buttons(
             changed = Some(stepped);
         }
         if controls::marked(ui, Mark::Plus, "Sound").clicked() {
-            view.strip.choosing = !view.strip.choosing;
-        }
-        ui.end_row();
-        ui.label(face::small_faint("Playhead"));
-        let mut typed = at.0.round();
-        if NumberField::new("playhead", &mut typed)
-            .range(0.0..=clip.length.millis().0)
-            .unit("ms")
-            .width(NUMBER)
-            .show(ui)
-        {
-            view.scrub.playing = false;
-            view.scrub.playhead = Millis(typed);
-        }
-        if view.plays_in_rounds() {
-            editor.views.toggles.rounds.options(ui);
+            view.strip.choosing = match view.strip.choosing {
+                Some(_) => None,
+                None => Some(at),
+            };
         }
     });
-    if editor.views.body.views.view(key).strip.choosing
+    if let Some(at) = editor.views.body.views.view(key).strip.choosing
         && let Some(sound) = chosen_sound(editor, ui, key)
     {
         let view = editor.views.body.views.view_mut(key);
-        view.strip.choosing = false;
+        view.strip.choosing = None;
         let mut heard = marks.clone();
         heard.sounds.push(ClipSound {
             sound,
-            at: (!view.scrub.playing).then_some(view.scrub.playhead),
+            at: Some(at),
         });
         changed = Some(heard);
     }
@@ -318,7 +286,6 @@ fn timeline(
             rect,
             clip: clip.name.to_string(),
             lasts: length,
-            playing: view.scrub.goes_on(),
             playhead: (
                 view.scrub.playhead,
                 Pos2::new(playhead, rect.min.y + RULER / 2.0),
@@ -350,7 +317,6 @@ fn timeline(
             state.marked = Some(of);
         } else if dragged || response.clicked() {
             state.marked = None;
-            view.scrub.playing = false;
             view.scrub.playhead = at;
         }
         if dragged || response.clicked() {
@@ -400,7 +366,6 @@ fn keys(
             Millis((at.0 + step).clamp(0.0, length.0)),
         )),
         None if step != 0.0 => {
-            view.scrub.playing = false;
             view.scrub.playhead = Millis((view.scrub.playhead.0 + step).clamp(0.0, length.0));
             None
         }
