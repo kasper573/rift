@@ -250,6 +250,7 @@ impl Drawing {
             inside: effect.get(content).on_actors_inside,
             params: VfxParams::default(),
             at: self.at,
+            round: None,
         });
         let mut shot = stage::shot(content, picture, posed);
         for actor in &mut shot.cast {

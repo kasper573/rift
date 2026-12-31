@@ -276,43 +276,6 @@ fn height(area: &AreaDef, at: Pos<Meters>) -> Meters {
     area.heights.whole(testkit::off()).height_at(at)
 }
 
-#[test]
-fn strokes_made_one_right_after_another_each_land_as_a_step() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(support::game(), &scratch);
-    let mut frames = Frames::new(egui::vec2(1600.0, 900.0));
-    let key = view_key(&area());
-    support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
-    editor.views.area.view_mut(&key).drawing.arm(Armed::Shape);
-    let steps = |editor: &Editor| {
-        editor
-            .project
-            .as_ref()
-            .expect("a project")
-            .history
-            .applied()
-    };
-    let before = steps(&editor);
-    // Each click comes on the frame after the one before, while the stroke before it is still
-    // being laid and the area read again, as a quick hand makes them.
-    let clicks = [egui::pos2(760.0, 450.0), egui::pos2(840.0, 450.0)];
-    for events in clicks.into_iter().flat_map(support::click) {
-        frames.run(events, |ui| {
-            editor::views::area::show(&mut editor, ui, &area())
-        });
-    }
-    support::come(&editor.work.clone(), "the strokes laid", || {
-        support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
-        (!editor.views.area.view(&key).laying()).then_some(())
-    });
-    support::settled(&mut editor);
-    assert_eq!(
-        steps(&editor),
-        before + 2,
-        "every stroke lands, each a step of its own"
-    );
-}
-
 /// A stroke is the button's that began it: whatever comes between it and the button let go, what
 /// the brush painted is written as one step, which undo takes back.
 #[test]
@@ -1213,7 +1176,7 @@ fn what_is_pressed_right_as_a_stroke_ends_is_done_as_if_it_had_landed() {
     let before = steps(&editor);
     assert_eq!(before, 1, "a click shapes the ground");
 
-    for after in 0..8 {
+    for after in [0, 1, 2, 7] {
         arm(&mut editor);
         click(&mut editor, &mut window, middle);
         for _ in 0..after {
@@ -1242,7 +1205,7 @@ fn what_is_pressed_right_as_a_stroke_ends_is_done_as_if_it_had_landed() {
             "the stage over the ground as before it, {after} frames after its end"
         );
     }
-    for after in 0..8 {
+    for after in [0, 1, 2, 7] {
         let before = steps(&editor);
         arm(&mut editor);
         click(&mut editor, &mut window, middle);

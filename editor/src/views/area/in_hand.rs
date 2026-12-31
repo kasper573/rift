@@ -23,7 +23,7 @@ use crate::app::Editor;
 pub(super) fn of<'a>(editor: &Editor, view_key: &str, frame: &'a AreaFrame) -> &'a InHand {
     frame.in_hand.get_or_init(|| {
         let inside = editor.views.area.view(view_key).inside.is_some();
-        let takes_away = frame.response.ctx.input(Held::of).take_away;
+        let takes_away = Held::over(frame).take_away;
         let nodes = match draw::would_lay(editor, view_key, frame) {
             Some(Ok(lays)) if !inside && !takes_away => standing_nodes(frame, &lays.changes),
             _ => Vec::new(),

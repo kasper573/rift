@@ -11,7 +11,7 @@ use engine::systems::npc::NpcDef;
 use serde_json::Value;
 use ui::egui::{self, Color32, Key, Rect, Sense, Ui, Vec2};
 use ui::glyph::{self, Mark};
-use ui::{controls, face, field, theme, words};
+use ui::{controls, face, field, space, theme, words};
 
 use super::sound::AskedClip;
 use crate::app::Editor;
@@ -240,7 +240,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, folder: &str) {
     let mut act = None;
     if let Some(lacks) = lacks(editor, folder) {
         field::refusal(ui, &lacks);
-        ui.add_space(4.0);
+        space::group(ui);
     }
     ui.horizontal(|ui| {
         choose = controls::marked(ui, Mark::Folder, "Choose clips…").clicked();
@@ -255,7 +255,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, folder: &str) {
         let came = ui::words::counted(proposed.len(), "clip");
         ui.label(face::small_faint(format!("{came} came in")));
     }
-    ui.add_space(4.0);
+    space::group(ui);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::splat(6.0);
         for letter in LETTERS.chars() {

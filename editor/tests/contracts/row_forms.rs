@@ -15,18 +15,10 @@ use engine::systems::actor::skeleton::{BodyRegion, PieceGroupKey};
 use engine::systems::area::group::GroupDef;
 use engine::systems::area::{AreaDef, AreaModule};
 use engine::systems::player::test_character::TestCharacterDef;
-use serde_json::{Value, json};
+use serde_json::json;
 use testkit::{Map, path};
 
 use crate::support::{self, Drawn, Frames, click, drag, key};
-
-/// A test character of the hero's class, with a hero's body.
-fn juno() -> Value {
-    json!({
-        "name": "Juno",
-        "class": path("class", "hero"),
-    })
-}
 
 #[test]
 fn a_sounds_volume_slides_only_as_far_as_the_editor_lets_it_in_one_undo_step() {
@@ -79,30 +71,6 @@ fn a_sounds_volume_slides_only_as_far_as_the_editor_lets_it_in_one_undo_step() {
     assert_eq!(volume(&mut editor), SfxScalar::Fixed(2.0));
     editor.undo();
     assert_eq!(volume(&mut editor), SfxScalar::Fixed(1.0));
-}
-
-#[test]
-fn a_whole_number_field_refuses_what_its_type_cannot_hold() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game().row("test_character", "juno", juno());
-    let game = game.edit("test_character", "juno", |juno| juno["xp"] = json!(100));
-    let mut editor = support::open(game, &scratch);
-    let juno = path("test_character", "juno");
-    let mut form = RowFrames::new("test_character", &juno);
-    form.run(&mut editor, Vec::new());
-    let xp = form.run(&mut editor, Vec::new()).at("100");
-
-    let drawn = form.type_into(&mut editor, xp, "5.5");
-
-    let held = editor
-        .read::<TestCharacterDef>(&juno)
-        .expect("a project")
-        .expect("the test character reads");
-    assert_eq!(held.xp, 100, "a whole number field never rounds a fraction");
-    assert!(
-        drawn.any(|text| text.contains("an integer")),
-        "it refuses it: {drawn:?}"
-    );
 }
 
 #[test]

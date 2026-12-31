@@ -5,14 +5,13 @@ use std::sync::Arc;
 
 use engine::core::content::{ContentScope, rescoped};
 use engine::core::math::Pos;
-use engine::core::units::Meters;
+use engine::core::units::{Degrees, Meters};
 use engine::systems::area::{Area, AreaModule};
 
 use super::select::{selected_nodes, snapped_delta};
-use super::{AreaDrag, AreaFrame, AreaSnapshot, handles, nodes, shapes, tools};
+use super::{AreaDrag, AreaFrame, AreaSnapshot, gizmo, handles, nodes, shapes, tools};
 use crate::app::Editor;
 use crate::doc::HeldNode;
-use crate::keymap::EditorKey;
 
 /// The modules a drag took hold of, and what it has laid of them.
 pub struct Carried {
@@ -56,11 +55,23 @@ enum DraggedTo {
         to: Pos<Meters>,
         fine: bool,
     },
+    Turned {
+        by: Degrees,
+    },
+    Scaled {
+        by: f32,
+        fine: bool,
+    },
 }
 
 impl DraggedTo {
     fn is_nowhere(self) -> bool {
-        self == DraggedTo::By { dx: 0.0, dy: 0.0 }
+        match self {
+            DraggedTo::By { dx, dy } => (dx, dy) == (0.0, 0.0),
+            DraggedTo::Turned { by } => by == Degrees(0.0),
+            DraggedTo::Scaled { by, .. } => by == 1.0,
+            DraggedTo::Reshaped { .. } => false,
+        }
     }
 
     /// `was` as the drag leaves it; why not, where it can't be dragged there.
@@ -77,6 +88,16 @@ impl DraggedTo {
                 to,
                 fine,
             } => handles::dragged((was, piece), handle, from, to, fine),
+            DraggedTo::Turned { by } => {
+                let mut turned = was.clone();
+                gizmo::turn(&mut turned, by);
+                Ok(turned)
+            }
+            DraggedTo::Scaled { by, fine } => {
+                let mut scaled = was.clone();
+                gizmo::scale(&mut scaled, by, fine);
+                Ok(scaled)
+            }
         }
     }
 }
@@ -170,7 +191,9 @@ fn take_hold(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
         return;
     }
     let held: Vec<HeldNode> = match &view.drag {
-        Some(AreaDrag::Move { moved: true, .. }) => (selected_nodes(editor, frame).iter())
+        Some(
+            AreaDrag::Move { moved: true, .. } | AreaDrag::Turn { .. } | AreaDrag::Scale { .. },
+        ) => (selected_nodes(editor, frame).iter())
             .map(|node| frame.held(node))
             .collect(),
         Some(AreaDrag::Handle { node, .. }) => vec![node.clone()],
@@ -194,12 +217,27 @@ fn take_hold(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
 
 fn dragged_to(editor: &Editor, view_key: &str, frame: &AreaFrame, fine: bool) -> Option<DraggedTo> {
     let view = editor.views.area.view(view_key);
+    if let Some(AreaDrag::Scale { from, .. }) = &view.drag {
+        let at = (frame.response.ctx).input(|i| i.pointer.interact_pos())?;
+        return Some(DraggedTo::Scaled {
+            by: gizmo::scaled_by(at - *from),
+            fine,
+        });
+    }
     let to = carried_ground(editor, view_key, frame)?;
     match view.drag.as_ref()? {
-        AreaDrag::Move { from, moved: true } => {
-            let (dx, dy) = snapped_delta(*from, to, fine);
+        AreaDrag::Move {
+            from,
+            moved: true,
+            along,
+        } => {
+            let by = snapped_delta(*from, to, fine);
+            let (dx, dy) = along.map_or(by, |axis| axis.keep(by));
             Some(DraggedTo::By { dx, dy })
         }
+        AreaDrag::Turn { about, from } => Some(DraggedTo::Turned {
+            by: gizmo::turned_by(*about, *from, to, fine),
+        }),
         AreaDrag::Handle { handle, from, .. } => Some(DraggedTo::Reshaped {
             handle: *handle,
             from: *from,
@@ -288,17 +326,17 @@ fn lay_modules(
         for (node, module) in stand.iter().zip(left) {
             *scene.module_mut(node)? = module;
         }
-        match to {
-            DraggedTo::By { .. } => {
-                let what =
-                    shapes::nodes_label(scene, &stand, reader.as_ref(), shown.names.as_ref())?;
-                Some(format!("{what} moved"))
-            }
+        let done = match to {
+            DraggedTo::By { .. } => "moved",
+            DraggedTo::Turned { .. } => "turned",
+            DraggedTo::Scaled { .. } => "scaled",
             DraggedTo::Reshaped { .. } => {
                 let module = scene.module_mut(stand.first()?)?;
-                Some(format!("Reshape {}", shown.label(module)))
+                return Some(format!("Reshape {}", shown.label(module)));
             }
-        }
+        };
+        let what = shapes::nodes_label(scene, &stand, reader.as_ref(), shown.names.as_ref())?;
+        Some(format!("{what} {done}"))
     });
     let Some(mut edit) = edit else {
         return carried;
@@ -334,9 +372,4 @@ fn lay_modules(
         });
     }
     carried
-}
-
-/// Whether what is dragged is laid unsnapped, by the keys held.
-pub(super) fn is_fine(frame: &AreaFrame) -> bool {
-    (frame.response.ctx).input(|input| EditorKey::Unsnapped.held(input))
 }

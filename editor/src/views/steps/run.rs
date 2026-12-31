@@ -49,7 +49,7 @@ use ui::egui::{self, RichText, Ui};
 use ui::face::TextRole;
 use ui::glyph::Mark;
 use ui::input::{InputField, NumberField};
-use ui::{controls, draft, form, ink, theme};
+use ui::{controls, draft, form, ink, space, theme};
 
 use super::session::PlayAsk;
 use crate::app::Editor;
@@ -61,7 +61,7 @@ use crate::project::files::content_holding;
 use crate::reaches::{item_reach, quest_reach};
 use crate::scene_graph;
 use crate::shown::{ShownConversation, ShownPlayerButton};
-use crate::stage::live::{self, Framed, LiveShown, SkillUserLevel, WorldMirror};
+use crate::stage::live::{self, Framed, LiveShown, SkillUsedFrom, SkillUserLevel, WorldMirror};
 use crate::thumbs::ProjectImages;
 use crate::views::character::QuestStanding;
 use crate::views::stage::StageState;
@@ -300,7 +300,7 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner, shared: Option<
             ask = Some(PlayAsk::Restart);
         }
     });
-    ui.add_space(4.0);
+    space::group(ui);
     match ask {
         Some(PlayAsk::PlayOrStop) if starting => editor.views.steps.forget_asked(),
         Some(ask) => editor.views.steps.ask(owner, ask, pass),
@@ -436,7 +436,7 @@ fn conversation_box(editor: &mut Editor, ui: &mut Ui, owner: &RunOwner) {
             };
             typesetting.show(ui, &styled, look, typed);
         }
-        ui.add_space(6.0);
+        space::group(ui);
         if choosing {
             for (index, choice) in conversation.choices.iter().enumerate() {
                 ui.horizontal(|ui| {
@@ -1086,7 +1086,7 @@ fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<
             &content,
             owner.row.id(),
             place,
-            SkillUserLevel::Last,
+            (SkillUserLevel::Last, SkillUsedFrom::NearBy),
         )?;
         (scene.user, Some(scene.aim))
     } else {

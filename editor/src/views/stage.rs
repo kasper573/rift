@@ -31,10 +31,11 @@ use engine::systems::player;
 
 use ui::egui::{Response, Sense, Vec2};
 
-use super::area::camera::{self, AreaCanvas, LENS, OrbitCamera, PITCH};
+use super::area::camera::{self, AreaCanvas, CameraFreedom, CameraRoom, LENS, OrbitCamera, PITCH};
 use super::area::viewport::{
     AlwaysShows, Ghost, PlayedEffect, Request, StageClip, StageLayers, StandingActor, StandingProp,
 };
+use super::rounds::Rounds;
 use crate::app::Editor;
 use crate::project::Project;
 use crate::stage::live::{Framed, LiveShown};
@@ -129,6 +130,7 @@ pub struct StageToggles {
     /// Whether the game's player stands beside a prop, for its size.
     pub person: bool,
     pub muted: bool,
+    pub rounds: Rounds,
 }
 
 impl Default for StageToggles {
@@ -139,6 +141,7 @@ impl Default for StageToggles {
             grips: true,
             person: true,
             muted: true,
+            rounds: Rounds::default(),
         }
     }
 }
@@ -289,19 +292,21 @@ pub fn turntable(
     let picture = shown_or_told(editor, ui, &painter, rect, stands)?;
     let whole = show_picture(editor, ui, &painter, rect, view_key);
     let dt = ui.input(|i| i.stable_dt).min(0.1);
-    let busy = camera::navigate(
-        ui,
-        &response,
-        &mut state.camera,
-        rect.height(),
-        camera::STAGE_FARTHEST,
-    );
+    let yaw = state.camera.yaw;
+    let room = CameraRoom {
+        area: &picture.area,
+        height: rect.height(),
+        farthest: camera::STAGE_FARTHEST,
+        freedom: CameraFreedom::RoundAThing,
+    };
+    (editor.views.camera).navigate(ui, &response, &mut state.camera, room);
     let toggles = &mut editor.views.toggles;
-    if busy && response.dragged_by(egui::PointerButton::Secondary) {
+    if state.camera.yaw != yaw {
         toggles.turning = false;
     }
     if response.double_clicked() {
         state.camera.target = state.home.target;
+        state.camera.lift = state.home.lift;
     }
     if toggles.turning {
         spin(&mut state.camera, dt);

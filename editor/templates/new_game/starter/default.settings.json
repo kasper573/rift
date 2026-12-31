@@ -385,6 +385,7 @@
     },
     "clouds": {
       "height": 150.0,
+      "looks_high": 6000.0,
       "speed": 2.5,
       "fair_shade": 0.35,
       "storm_shade": 0.9,

@@ -1,5 +1,5 @@
 //! The handles of a body's hands and of its seat on a stage: each a point and axes on its joint. A
-//! click on one picks it; the picked one is moved with G and turned with R, kept to one of its axes
+//! click on one picks it; the picked one is moved with W and turned with E, kept to one of its axes
 //! with X, Y or Z, kept by a click and undone by Esc.
 
 use bevy::math::{EulerRot, Mat4, Quat, Vec3};
@@ -157,7 +157,6 @@ pub(super) fn overlay(
     touched
 }
 
-/// The chosen handle drawn on its joint, moved or turned with the pointer once G or R begins it;
 /// gives where its point shows.
 fn grab(
     editor: &mut Editor,
@@ -168,8 +167,8 @@ fn grab(
     handle: &Handle,
     touched: &mut Touched,
 ) -> Pos2 {
-    let typing = ui.ctx().text_edit_focused();
-    let (moving, turning, axis) = if typing {
+    let taken = ui.ctx().text_edit_focused() || editor.views.camera.flies(&staged.response);
+    let (moving, turning, axis) = if taken {
         (false, false, None)
     } else {
         ui.input_mut(|i| {

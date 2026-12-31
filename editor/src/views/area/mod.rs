@@ -18,6 +18,7 @@ mod copy_names;
 pub mod draw;
 pub mod enclose;
 pub mod flags;
+pub mod gizmo;
 mod ground_shares;
 mod grounds;
 pub mod handles;
@@ -56,6 +57,7 @@ pub mod status;
 pub mod strip;
 mod taken_out;
 pub mod tools;
+mod under;
 pub mod viewport;
 pub mod walkable;
 pub mod warps;
@@ -124,7 +126,7 @@ use crate::scene_places::NOT_THERE;
 use crate::shown;
 use crate::tabs::EditorPage;
 use crate::user::SceneRows;
-use crate::views::ViewMap;
+use crate::views::{ViewMap, snapping};
 
 /// The key of the view of an area or a saved group.
 pub fn view_key(bundle: &str) -> String {
@@ -230,6 +232,7 @@ pub struct AreaViewState {
     pub camera: OrbitCamera,
     /// The card held and the gesture in hand: the stage selects while none is.
     pub drawing: draw::Drawing,
+    pub tool: gizmo::StageTool,
     wheel_turn: Option<tools::WheelTurn>,
     /// The gestures to lay once the ground they read is at hand, in order.
     laying: VecDeque<draw::Laying>,
@@ -276,6 +279,7 @@ pub struct AreaViewState {
     /// Where the names of what is selected stood on the stage the last time it was drawn.
     pub(super) tags: Vec<overlays::NameTag>,
     pub menu: Option<menu::AreaMenuAnchor>,
+    lying: Option<(Pos2, Vec<HeldNode>)>,
     /// Whether the next click on the stage picks where leaving a private copy comes back to,
     /// for the warp's card in hand.
     pub picks_back_to: bool,
@@ -407,6 +411,13 @@ impl AreaViewState {
         self.let_go();
     }
 
+    pub(super) fn take_tool(&mut self, tool: gizmo::StageTool) {
+        if self.draws() {
+            self.select_mode();
+        }
+        self.tool = tool;
+    }
+
     /// Whether a card is held, so the stage draws in place of selecting.
     pub fn draws(&self) -> bool {
         self.drawing.armed().is_some()
@@ -514,6 +525,15 @@ pub enum AreaDrag {
     Move {
         from: Pos<Meters>,
         moved: bool,
+        along: Option<gizmo::GroundAxis>,
+    },
+    Turn {
+        about: Pos<Meters>,
+        from: Pos<Meters>,
+    },
+    Scale {
+        about: Pos<Meters>,
+        from: Pos2,
     },
     /// A handle of the module `node`, taken hold of over `from`.
     Handle {
@@ -749,9 +769,12 @@ pub(super) fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot:
     let typing = ui.ctx().text_edit_focused();
     let interrupted = typing || !editor.dialogs.is_empty() || egui::Popup::is_any_open(ui.ctx());
     let view = editor.views.area.view_mut(view_key);
-    let keys =
-        view.takes_keys(TakesKeys::Stage, response.hovered(), response.has_focus()) && !typing;
+    let keys = view.takes_keys(TakesKeys::Stage, response.hovered(), response.has_focus())
+        && !typing
+        && !editor.views.camera.flies(&response);
+    let unsnapped = snapping::is_off(ui.ctx(), keys);
     // A card is put down wherever the pointer is, on the shelf it was just picked up from too.
+    let view = editor.views.area.view_mut(view_key);
     let elsewhere = !keys && !interrupted && view.under_pointer.is_none();
     if elsewhere && view.draws() && ui.input(|input| EditorKey::Cancel.pressed(input)) {
         view.cancel_gesture();
@@ -768,6 +791,7 @@ pub(super) fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot:
         response: &response,
         labels: AreaLabels::default(),
         keys,
+        unsnapped,
         in_hand: OnceCell::new(),
         would_lay: OnceCell::new(),
     };
@@ -822,6 +846,7 @@ pub(super) fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot:
             area_size::draw_cut(editor, &painter, view_key, &frame);
         }
         tools::overlay(editor, &painter, view_key, &frame);
+        gizmo::overlay(editor, &painter, view_key, &frame);
     }
     let tags = frame.labels.draw(&painter, |node| frame.held(&node));
     editor.views.area.view_mut(view_key).tags = tags;
@@ -1401,6 +1426,12 @@ pub struct Picked {
     pub folder: Option<(Rect<Meters>, String)>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Bodies {
+    Nearest,
+    All,
+}
+
 pub struct AreaFrame<'a> {
     pub snapshot: AreaSnapshot,
     pub canvas: AreaCanvas,
@@ -1416,6 +1447,7 @@ pub struct AreaFrame<'a> {
     /// Whether the stage has the keys: the pointer is over it or it was clicked last, and no
     /// text is being typed.
     pub keys: bool,
+    pub unsnapped: bool,
     /// What the card in hand would stand, once asked for.
     in_hand: OnceCell<InHand>,
     /// What it would lay, once asked for: its gesture may be held against much of the scene.
@@ -1938,14 +1970,24 @@ impl AreaSnapshot {
     /// looked for along where the ray passes over the ground between the highest any body stands
     /// and the lowest ground, a step at a time, nearest first.
     fn entered(&self, ray: WorldRay) -> Option<String> {
+        self.bodies_along(ray, Bodies::Nearest)
+            .into_iter()
+            .next()
+            .map(|(_, node)| node)
+    }
+
+    fn bodies_along(&self, ray: WorldRay, wanted: Bodies) -> Vec<(f64, String)> {
         let bounds = self.size().bounds();
         let relief = self.area().heights.relief();
         let ceiling = relief.highest + self.map.tallest();
-        let (from, to) = slab_span(
+        let span = slab_span(
             ray,
             DVec3::new(bounds.min_x(), relief.lowest.0, bounds.min_y()),
             DVec3::new(bounds.max_x(), ceiling.0, bounds.max_y()),
-        )?;
+        );
+        let Some((from, to)) = span else {
+            return Vec::new();
+        };
         let along = ray.direction.xz().length();
         let step = if along < 1e-3 {
             to - from
@@ -1954,7 +1996,7 @@ impl AreaSnapshot {
         };
         let ground_at = |t: f64| ray.landing(t);
         let heights = self.picture.area.heights.at_hand();
-        let mut best: Option<(f64, &str)> = None;
+        let mut found: Vec<(f64, &str)> = Vec::new();
         let mut start = from;
         while start <= to {
             let end = (start + step).min(to);
@@ -1975,18 +2017,44 @@ impl AreaSnapshot {
                 let Some(entered) = body.entered_by(ray) else {
                     continue;
                 };
-                if best.is_none_or(|(nearest, _)| entered < nearest)
-                    && let Some(module) = self.here(id)
+                if let Some(module) = self.here(id)
+                    && !found.iter().any(|(_, node)| *node == module.pointer)
                 {
-                    best = Some((entered, module.pointer));
+                    found.push((entered, module.pointer));
                 }
             }
-            if best.is_some_and(|(nearest, _)| nearest <= end) || end >= to {
+            let is_enough = wanted == Bodies::Nearest && found.iter().any(|(at, _)| *at <= end);
+            if is_enough || end >= to {
                 break;
             }
             start = end;
         }
-        best.map(|(_, pointer)| pointer.to_owned())
+        found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        found
+            .into_iter()
+            .map(|(at, node)| (at, node.to_owned()))
+            .collect()
+    }
+
+    fn all_under(&self, ray: WorldRay, ground: Option<Pos<Meters>>) -> Vec<String> {
+        let mut under: Vec<String> = (self.bodies_along(ray, Bodies::All).into_iter())
+            .map(|(_, node)| node)
+            .collect();
+        let mut covering: Vec<(f64, String)> = (ground.into_iter())
+            .flat_map(|ground| self.map.at(ground))
+            .filter(|(id, mark)| mark.selectable && self.map.shows(*id))
+            .filter_map(|(id, mark)| {
+                let node = self.here(id)?.pointer.to_owned();
+                Some((mark.footing.bounds.area(), node))
+            })
+            .collect();
+        covering.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, node) in covering {
+            if !under.contains(&node) {
+                under.push(node);
+            }
+        }
+        under
     }
 
     /// The smallest module the map shows under `ground`: a place only from within `reach` of its
@@ -2346,6 +2414,11 @@ impl AreaFrame<'_> {
             self.canvas.to_ground(screen),
             self.pick_near(screen),
         )
+    }
+
+    pub(crate) fn all_at(&self, screen: Pos2) -> Vec<String> {
+        let ray = self.canvas.origin().ray(self.canvas.ray(screen));
+        self.snapshot.all_under(ray, self.canvas.to_ground(screen))
     }
 
     /// The pixel of the picture `screen` is over, none off the picture.

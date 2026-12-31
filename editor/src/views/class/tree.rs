@@ -19,6 +19,7 @@ use crate::forms::{self, FormChange, FormCx, name_of_thing};
 use crate::keymap::EditorKey;
 use crate::project::Project;
 use crate::shown::{self, ShownNode};
+use crate::views::snapping;
 use crate::{picker, rows, schema, thumbs};
 
 const NODE_RADIUS: f32 = 24.0;
@@ -132,9 +133,12 @@ pub(super) fn show(ui: &mut Ui, cx: &mut FormCx, class: &mut Map<String, Value>)
         pick(ui, id, sought);
     }
     let picked = picked(ui, id).filter(|picked| *picked < tree.0.len());
-    ui.label(face::small_faint(
-        "Drag a skill to a cell, or onto the one that comes after it. Alt stands it between two.",
-    ));
+    ui.horizontal(|ui| {
+        snapping::button(ui);
+        ui.label(face::small_faint(
+            "Drag a skill to a cell, or onto the one that comes after it. Unsnapped, it also stands between two.",
+        ));
+    });
     let act = canvas(ui, cx, &read, backdrop, (id, picked));
     let mut changed = FormChange::default();
     let mut write = |held: &Value, at: &str| {
@@ -454,7 +458,8 @@ fn canvas(
             cells(&painter, rect, &on_screen);
             let drag: Option<NodeDrag> = ui.data(|data| data.get_temp(id.with("drag")));
             let pointer = ui.input(|input| input.pointer.latest_pos());
-            let between = ui.input(|input| EditorKey::Unsnapped.held(input));
+            let has_keys = !ui.ctx().text_edit_focused() && ui.rect_contains_pointer(rect);
+            let between = snapping::is_off(ui.ctx(), has_keys);
             let carried = drag.zip(pointer).map(|(drag, at)| {
                 let at = at - drag.offset - origin.to_vec2();
                 (drag.node, CanvasPoint { x: at.x, y: at.y })

@@ -37,6 +37,7 @@ use crate::rows::{free_name, name_from};
 use crate::schema::{self, Nearby, SchemaKind, SchemaVariant};
 use crate::shown;
 use crate::views::own_row::OwnRow;
+use crate::views::rounds::Round;
 
 /// How wide a colour is with how many layers it is in.
 const SWATCH: f32 = 164.0;
@@ -50,8 +51,7 @@ pub struct EffectView {
     pub hidden: BTreeSet<usize>,
     /// Where in the effect the preview is.
     pub playhead: Seconds,
-    /// How long it has played for, over and over.
-    pub elapsed: Seconds,
+    pub(super) round: Round,
     /// Whether the preview is held at the playhead.
     pub held: bool,
     /// The values that change over time whose keys are shown.
@@ -79,10 +79,13 @@ impl EffectView {
         self.held = true;
     }
 
-    /// Plays a preview that is held, from where it is, and holds one that plays.
-    pub(super) fn turn(&mut self) {
-        self.elapsed = self.playhead;
-        self.held = !self.held;
+    pub(super) fn turn(&mut self, over: bool) {
+        if over {
+            self.round.begin(Seconds(0.0));
+        } else if self.held {
+            self.round.begin(self.playhead);
+        }
+        self.held = !self.held && !over;
     }
 }
 

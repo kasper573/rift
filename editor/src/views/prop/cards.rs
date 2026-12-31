@@ -7,7 +7,7 @@ use engine::field;
 use engine::systems::area::prop::{MAX_PROP_MATERIALS, MAX_PROP_TRIANGLES, PropDef};
 use ui::egui::Ui;
 use ui::link::{self, LinkPress};
-use ui::{chip, controls, face, menu, panel, theme, words};
+use ui::{chip, controls, face, menu, panel, space, theme, words};
 
 use super::{OutlineAct, doubt, outline_act};
 use crate::app::Editor;
@@ -102,7 +102,7 @@ fn model_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
         if let Some(geometry) = &geometry {
             opened = pictures(ui, &geometry.pictures);
         }
-        ui.add_space(4.0);
+        space::group(ui);
         if let Some(fit) = &mut fit {
             let Editor {
                 project,
@@ -213,7 +213,7 @@ fn materials_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
     let mut actions = Vec::new();
     card(editor, ui, "Materials", |editor, ui| {
         panel::title(ui, "Materials");
-        ui.add_space(4.0);
+        space::group(ui);
         let Editor {
             project,
             form,
@@ -269,7 +269,7 @@ fn outline_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
     let mut act = None;
     card(editor, ui, "Outline", |editor, ui| {
         panel::subtitled(ui, "Outline", &super::footprint::describe(&row.footprint));
-        ui.add_space(4.0);
+        space::group(ui);
         let shown = ui.horizontal_wrapped(|ui| {
             act = outline_act(ui, row, drawing, fitted);
         });

@@ -32,7 +32,6 @@ use engine::systems::item::ItemDef;
 use engine::systems::memory::MemoryDef;
 use engine::systems::mount::MOUNT_RUNNER;
 use engine::systems::npc::{NPC_RUNNER, NpcDef, NpcSkill};
-use engine::systems::quest::QuestDef;
 use engine::systems::resource::RESOURCE_RUNNER;
 use engine::systems::skill::SkillDef;
 use engine::systems::skill::steps::PreferredSkills;
@@ -558,7 +557,7 @@ pub(crate) fn show(
     }
     let shape = schema::non_null(cx.root, shape);
     let routines = schema::property(shape, field_name!(Behaviour, routines));
-    if !routines.is_null() && !is_silent(cx, value, path) {
+    if !routines.is_null() {
         let of_creature = path.is_empty() && cx.row_table.as_deref() == Some(NpcDef::TABLE);
         let mut apart = None;
         if of_creature {
@@ -599,21 +598,17 @@ pub(crate) fn thing_of_script(at: &str) -> Option<&str> {
     at.strip_suffix(diagram::SCRIPT)
 }
 
-/// Whether the page of a thing of the kind says nothing of what it does until it does something.
-/// Whether the thing at `path` shows nothing of what it does, doing nothing.
-pub(crate) fn is_silent(cx: &FormCx, value: &Value, path: &str) -> bool {
-    starts_silent(cx, path) && does_nothing(value)
-}
-
-fn starts_silent(cx: &FormCx, path: &str) -> bool {
-    let table = cx.row_table.as_deref().unwrap_or_default();
-    path.is_empty() && [QuestDef::TABLE, PropDef::TABLE].contains(&table)
-}
-
-fn does_nothing(value: &Value) -> bool {
+pub(crate) fn is_silent(cx: &mut FormCx, value: &Value, path: &str) -> bool {
     let routines = value.get(field_name!(Behaviour, routines));
-    let routines = routines.and_then(Value::as_array);
-    !has_nodes(value) && routines.is_none_or(Vec::is_empty)
+    let has_routines = (routines.and_then(Value::as_array)).is_some_and(|all| !all.is_empty());
+    if has_routines || lacks_script(cx, value, path).is_none() {
+        return false;
+    }
+    match cx.row_table.as_deref().filter(|_| path.is_empty()) {
+        Some(NpcDef::TABLE) => false,
+        Some(StatusEffectDef::TABLE) => !strength::is_told(cx),
+        _ => true,
+    }
 }
 
 /// Whether the thing `value` has a script that holds anything.

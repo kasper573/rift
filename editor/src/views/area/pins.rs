@@ -17,9 +17,10 @@ use engine::systems::area::{AreaDef, AreaId, AreaModule, check_place};
 use ui::egui;
 use ui::egui::{Color32, Pos2, Stroke as EStroke, Vec2};
 use ui::glyph::{Icon, phosphor};
+use ui::space;
 use ui::theme;
 
-use super::{AreaDrag, AreaFrame, AreaSnapshot, area_select, carried, nodes, view_key, warps};
+use super::{AreaDrag, AreaFrame, AreaSnapshot, area_select, nodes, view_key, warps};
 use crate::app::{Editor, PlacePick};
 use crate::doc::{HeldValue, Unplaced};
 use crate::forms::metres;
@@ -102,7 +103,7 @@ pub(super) fn dragged_to(editor: &Editor, frame: &AreaFrame) -> Option<(PinHit, 
         AreaDrag::Slot(slot) => PinHit::Slot(*slot),
         _ => return None,
     };
-    let at = crate::views::snap(frame.drag_ground()?, carried::is_fine(frame));
+    let at = crate::views::snap(frame.drag_ground()?, frame.unsnapped);
     Some((hit, at))
 }
 
@@ -413,7 +414,7 @@ pub(super) fn panel(editor: &mut Editor, ui: &mut ui::egui::Ui, view_key: &str) 
     };
     let names = editor.shown_names();
     ui.label(theme::strong(pin.name(editor, &names)));
-    ui.add_space(4.0);
+    space::group(ui);
     match pin {
         PinHit::InitialSpawn | PinHit::Slot(_) => {}
         PinHit::Place(place) => {

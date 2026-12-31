@@ -41,6 +41,8 @@ pub const LARGEST_RADIUS: Meters = Meters(1_048_576.0);
 const FINEST_RADIUS: Meters = Meters(32.0);
 /// How many times bigger or smaller a step of the radius keys makes the brush.
 const RADIUS_STEP: f64 = 1.25;
+pub(super) const STRENGTHS: std::ops::RangeInclusive<f32> = 0.0..=1.0;
+const STRENGTH_STEP: f32 = 0.1;
 /// Metres a second a full-strength sculpt moves the ground by.
 const SCULPT_RATE: f32 = 6.0;
 /// How much of the way toward the neighbours' mean a second of full-strength smoothing goes.
@@ -85,6 +87,11 @@ impl Brush {
 
     pub fn shrink(&mut self) {
         self.radius = Meters((self.radius.0 / RADIUS_STEP).max(SMALLEST_RADIUS.0));
+    }
+
+    pub(super) fn strengthen(&mut self, more: bool) {
+        let step = if more { STRENGTH_STEP } else { -STRENGTH_STEP };
+        self.strength = (self.strength + step).clamp(*STRENGTHS.start(), *STRENGTHS.end());
     }
 
     /// The level of a ground whose coarsest is `top` that the brush edits: the finest whose

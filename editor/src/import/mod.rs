@@ -26,7 +26,7 @@ use engine::systems::registry;
 use ui::egui::{self, Context, Ui};
 use ui::find::Sought;
 use ui::input::InputField;
-use ui::{controls, dialog, form, theme, words};
+use ui::{controls, dialog, form, space, theme, words};
 
 pub use fbx::glb_of_fbx;
 pub use gather::{Came, GatherFailure, Gathered, GatheredFile, gather};
@@ -420,12 +420,12 @@ pub fn dialog(editor: &mut Editor, ctx: &Context, mut dialog: ImportDialog) -> O
     let into = lists::group_joined(editor, &names, &dialog.folder);
     dialog::card(ctx, "import", 760.0, |ui| {
         dialog::title(ui, &format!("Import into {into}"));
-        ui.add_space(4.0);
+        space::group(ui);
         listing(ui, &mut dialog);
         if let Some(error) = &dialog.error {
             ui.colored_label(theme::DANGER, error);
         }
-        ui.add_space(8.0);
+        space::group(ui);
         let picked = dialog.files.iter().filter(|file| file.take).count();
         let label = format!("Import {}", words::counted(picked, "file"));
         match dialog::AnswerRow::new(&label, crate::modal::CANCEL)

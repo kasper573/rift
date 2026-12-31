@@ -15,7 +15,7 @@ use strum::VariantArray;
 use ui::egui::{self, Color32, Rect, Sense, Ui, Vec2};
 use ui::glyph::{self, Mark};
 use ui::input::{InputField, NumberField};
-use ui::{controls, face, panel, sheet, theme};
+use ui::{controls, face, panel, sheet, space, theme};
 
 use super::own_row::OwnRow;
 use super::vfx;
@@ -162,7 +162,7 @@ fn headings(
                 changed |= slot_row(ui, cx, view, (field, fills), &at, object);
             }
             if fills == Fills::Mark {
-                ui.add_space(4.0);
+                space::group(ui);
                 ui.label(face::small_faint("this game's own"));
                 let at = format!("{path}{own_marks}");
                 let schema = schema::property(group, &own_marks[1..]);

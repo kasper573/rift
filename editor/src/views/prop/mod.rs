@@ -19,7 +19,7 @@ use engine::systems::area::Pictured;
 use engine::systems::area::prop::{EffectPoint, Footprint, PropDef};
 use engine::systems::player;
 use ui::egui::{self, Ui};
-use ui::{chip, field, words};
+use ui::{chip, field, space, words};
 
 use super::area::camera::OrbitCamera;
 use super::stage::{self, StageState, StageToggle};
@@ -101,7 +101,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
                 &[StageToggle::Turning, StageToggle::Person],
                 |_| {},
             );
-            ui.add_space(6.0);
+            space::group(ui);
             footprint::show(editor, ui, key, &row, ui.available_size());
         });
     editor.foot.left.push(footprint::describe(&row.footprint));

@@ -178,8 +178,6 @@ fn a_message_is_found_by_its_words_reworded_within_what_it_takes_and_put_back() 
     page.settle(&mut editor);
     let row = page.field(pointer).rect.center();
     page.click(&mut editor, row);
-    let typed = page.drawn.nth(&said, 1);
-    page.click(&mut editor, typed);
     page.run(&mut editor, key(Key::End, Modifiers::NONE));
     page.run(
         &mut editor,
@@ -202,15 +200,17 @@ fn a_message_is_found_by_its_words_reworded_within_what_it_takes_and_put_back() 
         Some(&json!(format!("{said} it")))
     );
 
+    let row = page.field(pointer).rect.center();
+    page.click(&mut editor, row);
     page.click_on(&mut editor, "Back to inherited");
     assert_eq!(states(&mut editor, MESSAGES_FILE).pointer(pointer), None);
 
     editor.undo();
     page.settle(&mut editor);
     let again = format!("{said} it");
-    let shown = [0, 1, 2].map(|before| page.drawn.nth(&again, before).y);
+    let shown = [0, 1].map(|before| page.drawn.nth(&again, before).y);
     assert!(
         shown.is_sorted(),
-        "its box, the line a player reads and its row say it again: {shown:?}"
+        "its box and the line a player reads say it again: {shown:?}"
     );
 }

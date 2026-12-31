@@ -52,7 +52,7 @@ impl PanelState {
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     let bundle = editor.views.area.view(view_key).bundle.clone();
-    head(editor, ui, &bundle);
+    let corner = head(editor, ui, &bundle);
     if table_of(&bundle) != Some(AreaDef::TABLE) {
         form::nothing_selected(
             ui,
@@ -71,7 +71,6 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
         ui.label(theme::muted("This area doesn't load; Problems says why.").size(12.5));
         return;
     };
-    let corner = egui::pos2(ui.max_rect().right(), ui.cursor().top());
     editor.form.begin_pass();
     for part in PanelPart::ALL {
         if part == PanelPart::MapAndView && !area_parts::has_any(editor, &bundle, part) {
@@ -221,9 +220,9 @@ pub(super) fn is_named(editor: &Editor, bundle: &str) -> bool {
 
 /// The name of the area or the saved group over the panel, with what is done to it whole, what
 /// tries and uses it, and what it still needs.
-pub(super) fn head(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
+pub(super) fn head(editor: &mut Editor, ui: &mut Ui, bundle: &str) -> egui::Pos2 {
     let Some(project) = &editor.project else {
-        return;
+        return ui.cursor().min;
     };
     let done = ThingMenu::of(&project.files.index(), bundle);
     let is_area = table_of(bundle) == Some(AreaDef::TABLE);
@@ -242,10 +241,12 @@ pub(super) fn head(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
             }
         });
     }
-    ui.horizontal_wrapped(|ui| {
-        try_this::button(editor, ui, bundle);
-        row_form::head::used_by(editor, ui, bundle);
-        try_this::why_not(editor, ui, bundle);
+    let adds_at = forms::beside_adder(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            try_this::button(editor, ui, bundle);
+            row_form::head::used_by(editor, ui, bundle);
+            try_this::why_not(editor, ui, bundle);
+        });
     });
     row_form::head::has_problems(editor, ui, bundle);
     if let Some(action) = picked {
@@ -254,6 +255,7 @@ pub(super) fn head(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     if import {
         height_import::ask(editor, bundle, None);
     }
+    adds_at
 }
 
 /// That the game's settings name the area for character select, with the way to that setting.

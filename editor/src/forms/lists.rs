@@ -806,6 +806,7 @@ fn keyed_line(
                 let cells = cells::cells_of(root, body, unasked);
                 let room = {
                     let room = ui.available_width() - PRESSED;
+                    let room = cells::room_beside_labels(ui, &cells, room);
                     CellRoom::shared(ui, cx, &cells, (room, std::slice::from_ref(held)))
                 };
                 let edited = cells::labelled(ui, cx, (body, &cells, room), held, &held_at);

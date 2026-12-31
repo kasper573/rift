@@ -10,7 +10,7 @@ use engine::systems::stat::StatKind;
 use serde_json::{Map, Value};
 use strum::VariantArray;
 use ui::egui::{self, Ui};
-use ui::{face, list_row, menu};
+use ui::{face, list_row, menu, space};
 
 use crate::forms::{
     self, FormChange, FormCx, NumberedAct, NumberedRow, NumberedTable, Numbers, Standing,
@@ -96,7 +96,7 @@ pub(super) fn show(ui: &mut Ui, cx: &mut FormCx, class: &mut Map<String, Value>)
         changed = FormChange::at(&at);
     }
     comes_to(ui, cx, class);
-    ui.add_space(6.0);
+    space::group(ui);
     changed
 }
 

@@ -12,7 +12,7 @@ use ui::field::{self as control, Choice};
 use ui::glyph::Mark;
 use ui::input::NumberField;
 use ui::timeline::{Timeline, TimelineAct, TimelineHolds, TimelineRow};
-use ui::{controls, face, words};
+use ui::{controls, face, space, words};
 
 use super::colour::{FieldOffers, OVER_TIME, colour, field_menu};
 use super::page::EffectView;
@@ -374,7 +374,7 @@ fn opened(
             changed = FormChange::at(curve.path);
         }
     });
-    ui.add_space(6.0);
+    space::group(ui);
     changed
 }
 

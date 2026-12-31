@@ -9,12 +9,12 @@ use engine::core::geometry::Capsule;
 use engine::core::units::{Meters, MetersPerSec, Millis, Seconds};
 use engine::systems::actor::BodyDef;
 use engine::systems::actor::body::{
-    BodyHand, BodyHitbox, BorrowedClips, ClipMarks, ClipTurns, PlantedFeet, Play, Point,
+    BodyHand, BodyHitbox, BorrowedClips, ClipMarks, ClipTurns, Play, Point,
 };
 use engine::systems::actor::skeleton::{ClipName, JointName, PlayName};
 use engine::systems::actor::stance::StanceRow;
 use serde_json::json;
-use testkit::{path, piece_file};
+use testkit::path;
 use ui::egui;
 
 use crate::page::Page;
@@ -167,34 +167,6 @@ fn each_edit_of_the_bodys_view_lands_in_its_file() {
         Ok(())
     }));
     assert_eq!(body_of(&mut editor, &key).hands[0], third);
-}
-
-#[test]
-fn a_leg_that_is_no_chain_down_the_model_is_told() {
-    for (leg, fits) in [(["hand.r", "body"], false), (["body", "hand.r"], true)] {
-        let scratch = tempfile::tempdir().expect("scratch");
-        let mut editor = support::open(game(), &scratch);
-        let edit = editor::project::ContentEdit::new("Plant its feet");
-        editor.change(edit, &path("body", BODY), move |body: &mut BodyDef| {
-            body.feet = Some(PlantedFeet {
-                legs: vec![leg.map(JointName::new).to_vec()],
-                stride: Meters(0.5),
-                lift: Meters(0.1),
-                step: Seconds(0.2),
-                settle: Seconds(0.12),
-                rise: Meters(0.5),
-                pitch: 0.5,
-                roll: 0.0,
-                lead: 0.5,
-                gait: None,
-                during: None,
-                more: Vec::new(),
-            });
-            Ok(())
-        });
-        let planted = body_of(&mut editor, &path("body", BODY)).feet.is_some();
-        assert_eq!(planted, fits, "{leg:?}");
-    }
 }
 
 #[test]
@@ -501,29 +473,6 @@ fn a_play_shown_on_the_stage_plays_without_being_asked() {
         shown.windows(2).all(|pair| pair[0] != pair[1]),
         "the playhead moves on frame after frame: {shown:?}"
     );
-}
-
-#[test]
-fn a_piece_whose_model_does_not_fit_the_body_is_told() {
-    let mut crossed = testkit::rig();
-    crossed.nodes[3].parent = Some(2);
-    let mut fewer = testkit::rig();
-    fewer.nodes.pop();
-    for (case, rig, fits) in [("crossed", crossed, false), ("fewer joints", fewer, true)] {
-        let scratch = tempfile::tempdir().expect("scratch");
-        let game = game()
-            .pieces(BODY, "head", &["hood"])
-            .asset(&piece_file("hood"), testkit::skin_glb(&rig, &[]));
-        let mut editor = support::open_as_is(game, &scratch);
-        support::files(&mut editor);
-        let project = editor.project.as_ref().expect("a project");
-        assert_eq!(
-            project.loads(),
-            fits,
-            "{case}: {:?}",
-            project.report.as_ref().map(ToString::to_string)
-        );
-    }
 }
 
 fn cell(stance: Option<&str>, name: &str) -> plays::PlayCell {

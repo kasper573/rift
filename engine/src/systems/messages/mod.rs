@@ -408,10 +408,38 @@ impl DeclaredMessage {
     /// What `phrase` says in the place of this one with its arguments made up: 2 for a number, and
     /// for words what `named` gives for the argument's name, or that name itself.
     pub fn sample(&self, phrase: &Phrase, named: impl Fn(&str) -> Option<String>) -> LineText {
+        self.sample_as(phrase, &named, None)
+    }
+
+    pub fn sample_forms(
+        &self,
+        phrase: &Phrase,
+        named: impl Fn(&str) -> Option<String>,
+    ) -> Vec<(String, LineText)> {
+        let mut forms = Vec::new();
+        forms_of(phrase.0.format.get_ast(), &mut forms);
+        let filled = forms.into_iter().map(|(name, value)| {
+            let said = self.sample_as(phrase, &named, Some((&name, &value)));
+            (value, said)
+        });
+        filled.collect()
+    }
+
+    fn sample_as(
+        &self,
+        phrase: &Phrase,
+        named: &impl Fn(&str) -> Option<String>,
+        form: Option<(&str, &str)>,
+    ) -> LineText {
         let made_up = self.takes.iter().map(|&(name, holds)| {
-            let words = named(name).unwrap_or_else(|| name.replace('_', " "));
+            let chosen = form.filter(|(of, _)| *of == name).map(|(_, value)| value);
+            let words = chosen.map(str::to_owned).or_else(|| named(name));
+            let words = words.unwrap_or_else(|| name.replace('_', " "));
             let value = match holds {
-                ArgumentHolds::Number => Number::from(2_u32).into(),
+                ArgumentHolds::Number => {
+                    let number = chosen.and_then(|value| value.parse().ok());
+                    Number::from(number.unwrap_or(2_u32)).into()
+                }
                 ArgumentHolds::Text => Text::from(words).into(),
                 ArgumentHolds::Line => Line::from(words).into(),
             };
@@ -963,6 +991,46 @@ fn number_formats(ast: &[MessageFormatElement]) -> Vec<(&str, &NumberSkeleton)> 
             _ => Vec::new(),
         })
         .collect()
+}
+
+fn forms_of(ast: &[MessageFormatElement], forms: &mut Vec<(String, String)>) {
+    let mut add = |name: &str, value: &str| {
+        let form = (name.to_owned(), value.to_owned());
+        if !forms.contains(&form) {
+            forms.push(form);
+        }
+    };
+    for element in ast {
+        let within: Vec<_> = match element {
+            MessageFormatElement::Select(select) => {
+                for value in select.options.keys() {
+                    add(&select.value, value);
+                }
+                select
+                    .options
+                    .values()
+                    .map(|option| &option.value)
+                    .collect()
+            }
+            MessageFormatElement::Plural(plural) => {
+                add(&plural.value, "1");
+                add(&plural.value, "2");
+                plural
+                    .options
+                    .values()
+                    .map(|option| &option.value)
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        for ast in within {
+            let mut held = Vec::new();
+            forms_of(ast, &mut held);
+            for (name, value) in held {
+                add(&name, &value);
+            }
+        }
+    }
 }
 
 /// Whether a player sees all `skeleton` asks for: the formatter says a number with its digits,

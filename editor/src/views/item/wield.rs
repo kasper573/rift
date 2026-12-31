@@ -170,6 +170,9 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
                     }
                 });
             }
+            if shown.motion.once() {
+                ui.horizontal(|ui| editor.views.toggles.rounds.options(ui));
+            }
             taken = proposed(ui, &content, key, &grip);
         });
     let stance_id = stance_of(stance.as_deref());
@@ -187,10 +190,12 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
         StageClip::played(model.rig(), resolved.played),
         resolved.length.millis(),
     ));
+    let rounds = editor.views.toggles.rounds;
     cues::advance(
         ui,
         &mut editor.views.item.view_mut(key).wield.scrub,
         clip.as_ref().map(|(_, length)| *length),
+        shown.motion.once().then_some(rounds),
     );
     let scrub = &editor.views.item.view_mut(key).wield.scrub;
     let playhead = scrub.playhead;

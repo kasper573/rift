@@ -19,7 +19,7 @@ use serde_json::Value;
 use crate::expression;
 use crate::forms::FormCx;
 use crate::pools::{MadeBeside, drop_in_background};
-use crate::stage::live::{self, SkillUserLevel};
+use crate::stage::live::{self, SkillUsedFrom, SkillUserLevel};
 use crate::views::steps::run::{RunOwner, owner_row};
 
 const SEED: u64 = 1;
@@ -126,8 +126,8 @@ impl SkillUser {
         let skill = owner_row(content, SkillDef::TABLE, key, "")?;
         let (mut world, spawn) = scene(content);
         let id = skill.row.id();
-        let stands =
-            live::skill_scene(&mut world, content, id, spawn, SkillUserLevel::First).ok()?;
+        let figured = (SkillUserLevel::First, SkillUsedFrom::NearBy);
+        let stands = live::skill_scene(&mut world, content, id, spawn, figured).ok()?;
         Some(SkillUser {
             world,
             actor: stands.user.actor,

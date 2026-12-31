@@ -1,23 +1,27 @@
-//! The strip over the stage, one row: whether a card is held and which, the building the stage
+//! The strip over the stage, one row: the tool in hand or the card held, whether things snap, the building the stage
 //! is inside of with its storeys, the hour and weather the picture is seen at, what *Show* paints
 //! over it, whether it is listened to, and the button that looks straight down.
 
 use engine::core::units::Storey;
 use engine::systems::area::AreaModule;
+use strum::VariantArray;
 use ui::egui::{self, Align, Layout, Ui, Vec2};
 use ui::fitted::FittedRow;
 use ui::glyph::Mark;
 use ui::{chip, controls, theme};
 
+use super::gizmo::StageTool;
 use super::kinds::Kind;
 use super::show::{self, ShowTick};
 use super::{AreaSnapshot, Inside, catalogue, height_import, hour};
 use crate::app::Editor;
 use crate::keymap::EditorKey;
 use crate::shown::{self, ShownControl};
+use crate::views::snapping;
 
 /// How high the strip stands over the stage.
 pub const HEIGHT: f32 = 40.0;
+const GAP: f32 = 4.0;
 
 /// Tells the probe of a control of the strip.
 pub(super) fn told(ui: &Ui, name: &str, response: &egui::Response, on: bool) {
@@ -40,9 +44,12 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
             ui.add_space(8.0);
             from_above(editor, ui, view_key);
             FittedRow::show(ui, "strip", |ui, row| {
+                ui.spacing_mut().item_spacing.x = GAP;
                 ui.add_space(8.0);
-                select(editor, ui, row, view_key);
+                tools(editor, ui, row, view_key);
                 card_chip(editor, ui, view_key, &snapshot);
+                let snap = snapping::button(ui);
+                told(ui, "Snap", &snap, !snapping::is_off(ui.ctx(), false));
                 inside(editor, ui, row, view_key, &snapshot);
                 ui.separator();
                 seen_at(editor, ui, row, view_key, &snapshot);
@@ -55,18 +62,22 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     });
 }
 
-/// *Select*: lit while no card is held, and puts the card down.
-fn select(editor: &mut Editor, ui: &mut Ui, row: &mut FittedRow, view_key: &str) {
-    let draws = editor.views.area.view(view_key).draws();
-    let response = row.mode(ui, Mark::Pointer, "Select", !draws);
-    told(ui, "Select", &response, !draws);
-    let response = if draws {
-        response.on_hover_text(format!("Puts the card down ({})", EditorKey::Cancel.name()))
-    } else {
-        response
-    };
-    if response.clicked() {
-        editor.views.area.view_mut(view_key).select_mode();
+fn tools(editor: &mut Editor, ui: &mut Ui, row: &mut FittedRow, view_key: &str) {
+    for &tool in StageTool::VARIANTS {
+        let view = editor.views.area.view(view_key);
+        let on = !view.draws() && view.tool == tool;
+        let response = row.mode(ui, tool.mark(), tool.said(), on);
+        told(ui, tool.said(), &response, on);
+        // With a card in hand the key is the card's.
+        let is_keyed = !(view.draws() && tool == StageTool::Scale);
+        let response = if is_keyed {
+            response.on_hover_text(format!("{} ({})", tool.said(), tool.key().name()))
+        } else {
+            response
+        };
+        if response.clicked() {
+            editor.views.area.view_mut(view_key).take_tool(tool);
+        }
     }
 }
 
@@ -173,7 +184,6 @@ fn shown_over(
     snapshot: &AreaSnapshot,
 ) {
     let ticks: Vec<ShowTick> = {
-        use strum::VariantArray;
         let view = editor.views.area.view(view_key);
         (ShowTick::VARIANTS.iter().copied())
             .filter(|tick| view.show.contains(tick))

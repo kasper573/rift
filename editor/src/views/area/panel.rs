@@ -230,6 +230,13 @@ fn scene_graph(
     if let Some(nodes) = picked {
         snapshot.select(editor, nodes);
     }
+    if response.clicked.is_some()
+        && let Some(path) = &patch
+        && ui.input(|input| EditorKey::ArmUnderPointer.held(input))
+    {
+        let picked_up = SceneAction::PickUp(path.clone());
+        act(editor, view_key, snapshot, picked_up);
+    }
     if let Some(row) = response.activated.into_iter().next() {
         act(editor, view_key, snapshot, SceneAction::Open(row));
     }
@@ -586,28 +593,24 @@ fn keys(
             return;
         }
     }
-    if !typing && let Some(path) = &marked.patch {
-        if pressed(EditorKey::ArmUnderPointer) {
-            act(
-                editor,
-                view_key,
-                snapshot,
-                SceneAction::PickUp(path.clone()),
-            );
-            return;
-        }
-        if pressed(EditorKey::FrameSelection) {
-            act(
-                editor,
-                view_key,
-                snapshot,
-                SceneAction::FrameGround(path.clone()),
-            );
-            return;
-        }
+    if !typing
+        && let Some(path) = &marked.patch
+        && pressed(EditorKey::FrameSelection)
+    {
+        act(
+            editor,
+            view_key,
+            snapshot,
+            SceneAction::FrameGround(path.clone()),
+        );
+        return;
     }
     let action = if pressed(EditorKey::Group) && !selected.is_empty() {
         Some(SceneAction::Group(selected.clone()))
+    } else if pressed(EditorKey::Ungroup) && !selected.is_empty() {
+        Some(SceneAction::Ungroup(selected.clone()))
+    } else if !typing && !fixed && pressed(EditorKey::Hide) && !selected.is_empty() {
+        Some(SceneAction::Hide(selected.clone()))
     } else if pressed(EditorKey::Rename) && selected.len() == 1 && marked.rows == selected {
         Some(SceneAction::Rename(selected[0].clone()))
     } else if !typing && !fixed && pressed(EditorKey::FrameSelection) {

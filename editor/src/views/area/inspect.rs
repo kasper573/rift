@@ -34,9 +34,9 @@ use ui::glyph::Mark;
 use ui::input::{InputField, NumberField, OptionalNumberField};
 use ui::link::{self, LinkPress};
 use ui::menu::SteadyPopup;
-use ui::{chip, controls, field, form, list_row, menu, sheet, theme};
+use ui::{chip, controls, field, form, list_row, menu, sheet, space, theme};
 
-use super::brush::{LARGEST_RADIUS, PaintMask, SMALLEST_RADIUS, SculptMode};
+use super::brush::{LARGEST_RADIUS, PaintMask, SMALLEST_RADIUS, STRENGTHS, SculptMode};
 use super::draw::{CardInHand, GoesInto, LaysWithin};
 use super::handles::Fitting;
 use super::kinds::{Armed, GroupCard, Kind, PlaceCard};
@@ -68,7 +68,6 @@ pub fn sidebar(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     }
     let bundle = editor.views.area.view(view_key).bundle.clone();
     if super::area_fields::is_named(editor, &bundle) {
-        ui.add_space(6.0);
         naming::name_box(editor, ui);
         naming::beneath(editor, ui);
     }
@@ -85,7 +84,7 @@ pub fn sidebar(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
                 EditorKey::Cancel.name()
             ),
         );
-        ui.add_space(6.0);
+        space::group(ui);
     }
     if let Some(armed) = editor.views.area.view(view_key).drawing.armed().cloned() {
         armed_card(editor, ui, view_key, &snapshot, &armed);
@@ -121,17 +120,13 @@ fn armed_card(
     snapshot: &super::AreaSnapshot,
     armed: &Armed,
 ) {
-    ui.horizontal(|ui| {
-        let (art, _) =
-            ui.allocate_exact_size(ui::egui::Vec2::splat(40.0), ui::egui::Sense::hover());
+    let name = armed.name(&snapshot.names);
+    let corner = card_head(ui, (&name, "Drawing"), |ui| {
+        let (art, _) = ui.allocate_exact_size(egui::Vec2::splat(PICTURE), egui::Sense::hover());
         let mut decodes = 1;
         super::catalogue::art_of(editor, ui, snapshot, armed, art, &mut decodes);
-        ui.label(theme::strong(format!(
-            "Drawing: {}",
-            armed.name(&snapshot.names)
-        )));
     });
-    ui.add_space(6.0);
+    space::group(ui);
     let kind = match CardInHand::of(editor, armed, snapshot) {
         CardInHand::Lays(kind) => kind,
         CardInHand::OnItsWay => {
@@ -173,17 +168,16 @@ fn armed_card(
     if kind == Kind::Group(GroupCard::Warp) {
         warp_rows(editor, ui, view_key, snapshot);
     }
-    next_fields(editor, ui, view_key, snapshot, &kind);
+    next_fields(editor, ui, (view_key, corner), snapshot, &kind);
     let brings = kind.brings(&snapshot.content, &snapshot.reader);
     if !brings.is_empty() {
-        ui.add_space(6.0);
         sheet::section(ui, "Comes with it");
         for line in brings {
             form::hint(ui, &line);
         }
     }
     if let Armed::File(path) | Armed::Harvest(path) = armed {
-        ui.add_space(8.0);
+        space::group(ui);
         if let Some(press) = link::pressed(&controls::button(ui, "Open its page")) {
             editor.follow(press, |editor| editor.open_path(path));
         }
@@ -241,7 +235,10 @@ fn amount_row(
         }
     });
     if kind.strokes() {
-        form::kv(ui, "", less_and_more);
+        form::kv(ui, "", |ui| {
+            controls::key_hint_text(ui, &EditorKey::SmallerBrush.cap(), "smaller");
+            controls::key_hint_text(ui, &EditorKey::LargerBrush.cap(), "larger");
+        });
     }
 }
 
@@ -360,7 +357,8 @@ fn brush_rows(editor: &mut Editor, ui: &mut Ui, view_key: &str, kind: &Kind) {
         _ => return,
     }
     form::kv(ui, "Strength", |ui| {
-        controls::slider(ui, &mut view.brush.strength, 0.0..=1.0);
+        controls::slider(ui, &mut view.brush.strength, STRENGTHS);
+        less_and_more(ui);
     });
     form::kv(ui, "Soft edge", |ui| {
         controls::tick(ui, "Soft edge", &mut view.brush.soft_edge);
@@ -624,7 +622,7 @@ const MARK_WIDTH: f32 = 180.0;
 fn next_fields(
     editor: &mut Editor,
     ui: &mut Ui,
-    view_key: &str,
+    (view_key, corner): (&str, egui::Pos2),
     snapshot: &super::AreaSnapshot,
     kind: &Kind,
 ) {
@@ -647,7 +645,6 @@ fn next_fields(
     let shapes = editor.shapes;
     let mut actions = Vec::new();
     let mut changed = false;
-    let corner = corner_of(ui);
     {
         let Editor {
             project,
@@ -715,7 +712,7 @@ fn group_card(
     });
     let mut action = None;
     ui.label(theme::strong(&label));
-    ui.add_space(4.0);
+    space::group(ui);
     if counts.is_empty() {
         form::hint(
             ui,
@@ -728,7 +725,7 @@ fn group_card(
             ui.label(format!("{count} × {}", schema::title(kind.tag())));
         });
     }
-    ui.add_space(6.0);
+    space::group(ui);
     ui.horizontal_wrapped(|ui| {
         if node.name().is_some() && controls::button(ui, "Lay a copy").clicked() {
             action = Some(GroupAction::LayACopy);
@@ -736,7 +733,8 @@ fn group_card(
         if controls::marked(ui, Mark::Copy, "Save for reuse…").clicked() {
             action = Some(GroupAction::SaveForReuse);
         }
-        if controls::button(ui, "Ungroup").clicked() {
+        let ungroup = widgets::shortcut_button("Ungroup", EditorKey::Ungroup);
+        if ui.add(ungroup).clicked() {
             action = Some(GroupAction::Ungroup);
         }
     });
@@ -867,9 +865,9 @@ fn show_parts(editor: &mut Editor, ui: &mut Ui, view_key: &str, selection: &RowS
                 ))
                 .size(12.5),
             );
-            ui.add_space(6.0);
+            space::group(ui);
             changed = shared_fields(ui, &mut cx, &mut inspected, &file_pointer(&bundle, ""));
-            ui.add_space(6.0);
+            space::group(ui);
             ui.horizontal_wrapped(|ui| {
                 if ui
                     .add(widgets::shortcut_button("Group", EditorKey::Group))
@@ -1047,32 +1045,20 @@ fn name_new(editor: &mut Editor, spot: ModuleSpot, path: &str, made: Made) -> Re
 /// The most letters of a name a heading of the panel has room for.
 pub(super) const LONGEST_HEAD: usize = 32;
 
-/// The head of the panel of a module: its picture, or the badge of its `kind`, and what it and its
-/// kind are called.
-fn module_head(
-    ui: &mut Ui,
-    pictured: Option<egui::TextureId>,
-    kind: AreaModuleKind,
-    (name, shown_kind): (&str, &str),
-) {
-    ui.horizontal(|ui| {
-        match pictured {
-            Some(picture) => {
-                let (art, _) =
-                    ui.allocate_exact_size(egui::Vec2::splat(40.0), egui::Sense::hover());
-                let whole = crate::thumbs::FULL_UV;
-                ui.painter_at(art)
-                    .image(picture, art, whole, egui::Color32::WHITE);
-            }
-            None => widgets::badge(ui, Badge::of_module(kind)),
-        }
-        let room = left_beside(ui, shown_kind);
-        ui.scope(|ui| {
-            ui.set_max_width(room);
+const PICTURE: f32 = 40.0;
+
+fn card_head(ui: &mut Ui, (name, said): (&str, &str), picture: impl FnOnce(&mut Ui)) -> egui::Pos2 {
+    ui.horizontal_top(|ui| {
+        picture(ui);
+        ui.vertical(|ui| {
             ui.add(egui::Label::new(theme::strong(name)).truncate());
-        });
-        ui.label(theme::muted(shown_kind).size(12.5));
-    });
+            forms::beside_adder(ui, |ui| {
+                ui.label(theme::muted(said).size(12.5));
+            })
+        })
+        .inner
+    })
+    .inner
 }
 
 /// The card of the module at `node` of what is inspected of the area or the saved group at `bundle`:
@@ -1131,15 +1117,26 @@ fn module_inspector(
     let pictured = (page.as_deref())
         .filter(|page| table_of(page) == Some(PropDef::TABLE))
         .and_then(|prop| cx.state.thumbnails.renders.props.thumbnail(prop));
-    if let AreaModule::Life(_) = &*module {
+    let corner = if let AreaModule::Life(_) = &*module {
         sheet::section(ui, &ui::words::clip(&name, LONGEST_HEAD));
         let area = forms::name_of_thing(cx.project, bundle);
         let within = spot.group.map(|group| format!(" › {group}"));
         let stands = format!("Life in {area}{}", within.unwrap_or_default());
-        ui.add(egui::Label::new(theme::muted(stands).size(12.5)).truncate());
+        forms::beside_adder(ui, |ui| {
+            ui.add(egui::Label::new(theme::muted(stands).size(12.5)).truncate());
+        })
     } else {
-        module_head(ui, pictured, kind, (&name, &shown_kind));
-    }
+        card_head(ui, (&name, &shown_kind), |ui| match pictured {
+            Some(picture) => {
+                let (art, _) =
+                    ui.allocate_exact_size(egui::Vec2::splat(PICTURE), egui::Sense::hover());
+                let whole = crate::thumbs::FULL_UV;
+                ui.painter_at(art)
+                    .image(picture, art, whole, egui::Color32::WHITE);
+            }
+            None => widgets::badge(ui, Badge::of_module(kind)),
+        })
+    };
     if let AreaModule::Place(place) = &*module {
         let pieces = place.outlines.len();
         let pieces = (pieces > 1).then(|| match spot.piece {
@@ -1151,7 +1148,6 @@ fn module_inspector(
             ui.label(theme::muted(said).size(12.5));
         }
     }
-    let corner = corner_of(ui);
     let first = categories::of_placed(kind).first().copied();
     let mut kind_changed = FormChange::default();
     if let Some(kind) = kind_of(module) {
@@ -1221,7 +1217,7 @@ fn module_inspector(
             }
         }
         AreaModule::Building(_) => {
-            ui.add_space(4.0);
+            space::group(ui);
             if room.is_none() && controls::button(ui, "Go inside").clicked() {
                 out.go_inside = true;
             }
@@ -1230,7 +1226,7 @@ fn module_inspector(
             scatter: Some(scatter),
             ..
         }) => {
-            ui.add_space(4.0);
+            space::group(ui);
             ui.horizontal_wrapped(|ui| {
                 if controls::button(ui, "Lay it another way")
                     .on_hover_text("lays the copies out anew")
@@ -1254,7 +1250,7 @@ fn module_inspector(
         changed |= put_back(ui, module);
     }
     if let Some(page) = page {
-        ui.add_space(8.0);
+        space::group(ui);
         ui.horizontal(|ui| {
             if let Some(press) = link::pressed(&controls::button(ui, "Open its page")) {
                 out.open = Some((page.clone(), press));
@@ -1504,7 +1500,7 @@ fn put_back(ui: &mut Ui, module: &mut AreaModule) -> bool {
         return false;
     };
     let mut back = None;
-    ui.add_space(4.0);
+    space::group(ui);
     ui.menu_button(format!("{} left out · Put back", left_out.len()), |ui| {
         for (index, gone) in left_out.iter().enumerate() {
             let at = gone.at();
@@ -1639,11 +1635,6 @@ fn module_fields(
     cx.sorts_at = stood;
     cx.corner = None;
     changed
-}
-
-/// Where what adds to the thing whose fields `ui` draws next stands.
-fn corner_of(ui: &Ui) -> egui::Pos2 {
-    egui::pos2(ui.max_rect().right(), ui.cursor().top())
 }
 
 /// Draws the field that names the kind of a module of a scene, where it has one.
@@ -2214,7 +2205,7 @@ fn warp_extras(
     }
     let leads_back =
         (destinations.iter()).any(|(area, _)| super::warps::has_way_back(project, here, area));
-    ui.add_space(4.0);
+    space::group(ui);
     ui.horizontal_wrapped(|ui| {
         for (area, at) in &destinations {
             let where_ = format!(

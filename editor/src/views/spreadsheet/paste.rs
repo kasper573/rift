@@ -11,7 +11,7 @@ use ui::dialog::{self, Answer};
 use ui::egui::{self, Ui};
 use ui::field::Choice;
 use ui::grid::GridRange;
-use ui::{controls, face, words};
+use ui::{controls, face, space, words};
 
 use super::columns::{CellHolds, ColumnSource, SpreadsheetColumn};
 use super::rows::{SheetShown, SpreadsheetRow};
@@ -633,7 +633,7 @@ pub(crate) fn ask(editor: &mut Editor, ui: &Ui, table: &str) {
     dialog::card(ui.ctx(), "paste", ASKED, |ui| {
         dialog::title(ui, &waiting.label);
         ui.label(unknown_said(editor, &waiting.unknown));
-        ui.add_space(8.0);
+        space::group(ui);
         let WaitingPaste {
             unknown,
             form,
@@ -666,7 +666,7 @@ pub(crate) fn ask(editor: &mut Editor, ui: &Ui, table: &str) {
             counted(written.len(), all_looks(cells)),
             words::counted(files.len(), "file"),
         )));
-        ui.add_space(8.0);
+        space::group(ui);
         let is_answered = |name: &UnknownName| answers.contains_key(&name.at(table));
         let left = unknown.iter().filter(|name| !is_answered(name)).count();
         let mut row = dialog::AnswerRow::new("Apply", CANCEL)

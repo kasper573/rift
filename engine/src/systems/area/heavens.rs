@@ -70,7 +70,8 @@ pub struct SkyShaderKey {
 /// clouds, how the sky has turned with its sun (what carries a way of the world to the way of
 /// the sky's own it looks along), whether the stars twinkle, 1 or 0, how much air a light from
 /// beyond it crosses along each of the air's ways up from the horizon, and the field of cloud:
-/// the height it lies at, the ground a tile of it covers, how far the wind has carried its finer
+/// the height it lies at, how many times as far off as that the sky shows it, where the render
+/// origin lies in the world, which its place there is told from, the ground a tile of it covers, how far the wind has carried its finer
 /// make, where in its noise cloud begins under a clear sky and under a full cover, and where it
 /// begins holding water when none of it does and when most does, how far past that it is thick,
 /// how each of its reads is turned, scaled and carried for points told from the
@@ -93,6 +94,8 @@ pub struct Heavens {
     pub moon_size: f32,
     pub air: [Vec4; AIR_WAYS],
     pub cloud_base: f32,
+    pub cloud_afar: f32,
+    pub origin: Vec2,
     pub cloud_tile: f32,
     pub drift: Vec2,
     pub cloud_edges: Vec4,
@@ -155,8 +158,11 @@ impl Heavens {
     /// lies at in it, in tiles; the clouds' finer make, which repeats, is carried `drift` along.
     pub fn covered(self, weather: SkyWeather, (drift, origin): (Vec2, DVec2)) -> Heavens {
         let cover = &weather.cover;
+        let at = weather.origin.at();
+        let told_from = DVec2::new(at.x, at.y);
         Heavens {
             drift,
+            origin: told_from.as_vec2(),
             cloud_reads: clouds::cloud_reads(origin),
             rain_lean: weather.rain_lean,
             cover_grid: cover.told_from(weather.origin.at()),
@@ -183,6 +189,8 @@ impl Heavens {
             moon_size,
             air,
             cloud_base,
+            cloud_afar,
+            origin,
             cloud_tile,
             drift,
             cloud_edges,
@@ -219,11 +227,13 @@ impl Heavens {
                 .any(|(a, b)| brightened_apart(a.xyz(), b.xyz()))
             || carried(drift, other.drift)
             || reads_carried
-            || (twinkling, moon_size, cloud_base, cloud_tile)
+            || origin != other.origin
+            || (twinkling, moon_size, cloud_base, cloud_afar, cloud_tile)
                 != (
                     other.twinkling,
                     other.moon_size,
                     other.cloud_base,
+                    other.cloud_afar,
                     other.cloud_tile,
                 )
             || (cloud_edges, cloud_softness, cloud_swing)
@@ -248,6 +258,8 @@ impl Heavens {
             moon_size: look.sky.moon_size.radians().0,
             air: [Vec4::ZERO; AIR_WAYS],
             cloud_base: clouds.height.0 as f32,
+            cloud_afar: (clouds.looks_high.0 / clouds.height.0).max(1.0) as f32,
+            origin: Vec2::ZERO,
             cloud_tile: CLOUD_TILE.0 as f32,
             drift: Vec2::ZERO,
             cloud_edges: clouds::cloud_edges(clouds),

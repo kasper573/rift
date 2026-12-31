@@ -9,6 +9,8 @@ use ui::keys::KeyCap;
 pub enum EditorKey {
     Search,
     Undo,
+    Back,
+    Forward,
     Redo,
     CloseTab,
     NextTab,
@@ -40,23 +42,39 @@ pub enum EditorKey {
     MoveUnmarked,
     MarkOne,
     FineStep,
-    Unsnapped,
+    Snapping,
+    Fly,
+    FlyUp,
+    FlyDown,
+    MoveFaster,
+    MoveCamera,
+    Orbit,
     Pan,
     Zoom,
     TurnScrolled,
     ContextMenu,
+    ListUnderPointer,
     ArmUnderPointer,
     SearchCatalogue,
     StoreyUp,
     StoreyDown,
+    SelectTool,
+    MoveTool,
+    TurnTool,
+    ScaleTool,
     TurnClockwise,
     TurnCounter,
+    SmallerBrush,
+    LargerBrush,
+    Smooth,
     Less,
     More,
     NextHandle,
     FrameSelection,
     PlayDay,
     Group,
+    Ungroup,
+    Hide,
     Reorder,
     Cut,
     StepBack,
@@ -70,25 +88,30 @@ pub enum EditorKey {
     NextCell,
     AddAnswer,
     AnswerFields,
+    NextMessage,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, VariantArray)]
 pub enum KeyScope {
     Everywhere,
+    Views,
     Area,
     Body,
     Spreadsheet,
     Talk,
+    Text,
 }
 
 impl KeyScope {
     pub fn title(self) -> &'static str {
         match self {
             KeyScope::Everywhere => "Everywhere",
+            KeyScope::Views => "3D views",
             KeyScope::Area => "Area",
             KeyScope::Body => "Body",
             KeyScope::Spreadsheet => "Spreadsheet",
             KeyScope::Talk => "Talk",
+            KeyScope::Text => "Text",
         }
     }
 
@@ -109,7 +132,7 @@ impl EditorKey {
             Binding::Arrows(modifiers) => arrow(input, modifiers, &ARROWS).is_some(),
             Binding::Rows(modifiers) => arrow(input, modifiers, &ROW_ARROWS).is_some(),
             Binding::Digits(modifiers) => digit(input, modifiers).is_some(),
-            Binding::Hold(_) | Binding::HoldKey(_) => false,
+            Binding::Hold(_) | Binding::HoldKey(_) | Binding::HoldKeys(_) => false,
         }
     }
 
@@ -142,6 +165,13 @@ impl EditorKey {
         }
     }
 
+    pub(crate) fn is_down(self, input: &InputState) -> bool {
+        match self.binding() {
+            Binding::Press(chords) => chords.iter().any(|chord| input.key_down(chord.logical_key)),
+            _ => self.held(input),
+        }
+    }
+
     /// The step an arrow key pressed this frame takes, one metre or cell along its axis.
     pub fn arrow(self, input: &InputState) -> Option<[i32; 2]> {
         match self.binding() {
@@ -165,6 +195,24 @@ impl EditorKey {
         Some(*step)
     }
 
+    pub(crate) fn arrows_held(input: &InputState) -> [i32; 2] {
+        let held = |key| i32::from(input.key_down(key));
+        let [up, left, down, right] = CAMERA_ARROWS.map(held);
+        if input.modifiers.alt || input.modifiers.command {
+            [0, 0]
+        } else {
+            [right - left, down - up]
+        }
+    }
+
+    pub(crate) fn flown(input: &InputState) -> [i32; 3] {
+        let held = |key| i32::from(input.key_down(key));
+        let [ahead, left, back, right] = FLY.map(held);
+        let up = i32::from(EditorKey::FlyUp.held(input));
+        let down = i32::from(EditorKey::FlyDown.held(input));
+        [right - left, up - down, ahead - back]
+    }
+
     /// Which numbered entry, counted from 0, a digit key pressed this frame picks.
     pub fn digit(self, input: &InputState) -> Option<usize> {
         match self.binding() {
@@ -179,7 +227,9 @@ impl EditorKey {
             Binding::Press(chords) => chords,
             Binding::Arrows(modifiers) => chords_of(modifiers, &ARROWS),
             Binding::Rows(modifiers) => chords_of(modifiers, &ROW_ARROWS),
-            Binding::Digits(_) | Binding::Hold(_) | Binding::HoldKey(_) => Vec::new(),
+            Binding::Digits(_) | Binding::Hold(_) | Binding::HoldKey(_) | Binding::HoldKeys(_) => {
+                Vec::new()
+            }
         }
     }
 
@@ -215,24 +265,31 @@ impl EditorKey {
             }
             Binding::Hold(modifiers) => held(modifiers),
             Binding::HoldKey(key) => key_name(key).to_owned(),
+            Binding::HoldKeys(keys) => keys.map(key_name).join(" "),
         }
     }
 
     pub fn scope(self) -> KeyScope {
         use EditorKey::*;
         match self {
-            Search | Undo | Redo | CloseTab | NextTab | KeySheet | WalkRegions | Larger
-            | Smaller | PlayFromStart | PlayHere | StopPlay | TryIt | Rename | New | AddPart
-            | Duplicate | Delete | Confirm | NewLine | OpenInNewTab | Cancel | Move | Pick
-            | Copy | Cut | Paste | SelectAll | ToggleSelection | ExtendSelection | Reorder
-            | MoveUnmarked | MarkOne | FineStep | Unsnapped | PlayPreview | Pan | Zoom
-            | ContextMenu => KeyScope::Everywhere,
-            ArmUnderPointer | SearchCatalogue | StoreyUp | StoreyDown | TurnClockwise
-            | TurnCounter | TurnScrolled | PutInSlot | Less | More | NextHandle
-            | FrameSelection | Group | PlayDay => KeyScope::Area,
+            Search | Back | Forward | Undo | Redo | CloseTab | NextTab | KeySheet | WalkRegions
+            | Larger | Smaller | PlayFromStart | PlayHere | StopPlay | TryIt | Rename | New
+            | AddPart | Duplicate | Delete | Confirm | NewLine | OpenInNewTab | Cancel | Move
+            | Pick | Copy | Cut | Paste | SelectAll | ToggleSelection | ExtendSelection
+            | Reorder | MoveUnmarked | MarkOne | FineStep | PlayPreview | Zoom | ContextMenu => {
+                KeyScope::Everywhere
+            }
+            Fly | FlyUp | FlyDown | MoveFaster | MoveCamera | Orbit | Pan => KeyScope::Views,
+            Snapping | ListUnderPointer | ArmUnderPointer | SearchCatalogue | StoreyUp
+            | StoreyDown | SelectTool | MoveTool | TurnTool | ScaleTool | TurnClockwise
+            | TurnCounter | TurnScrolled | SmallerBrush | LargerBrush | Smooth | PutInSlot
+            | Less | More | NextHandle | FrameSelection | Group | Ungroup | Hide | PlayDay => {
+                KeyScope::Area
+            }
             StepBack | StepOn | GripMove | GripTurn | AxisX | AxisY | AxisZ => KeyScope::Body,
             NextCell => KeyScope::Spreadsheet,
             AddAnswer | AnswerFields => KeyScope::Talk,
+            NextMessage => KeyScope::Text,
         }
     }
 
@@ -240,6 +297,8 @@ impl EditorKey {
         use EditorKey::*;
         match self {
             Search => "search everything",
+            Back => "back to where you were",
+            Forward => "forward again",
             Undo => "undo",
             Redo => "redo",
             CloseTab => "close the tab",
@@ -261,7 +320,7 @@ impl EditorKey {
             NewLine => "a line break in a text",
             OpenInNewTab => "open in a new tab",
             Cancel => "close a picker, a menu or a dialog",
-            Move => "move, or nudge the selection",
+            Move => "move",
             Pick => "pick a numbered entry",
             PutInSlot => "put the card in hand, or what is selected, in a slot of the hotbar",
             Copy => "copy",
@@ -272,23 +331,39 @@ impl EditorKey {
             MoveUnmarked => "move without losing the mark",
             MarkOne => "mark one, or take its mark off",
             FineStep => "held: the finest step",
-            Unsnapped => "held: a finer snap, or any point",
-            Pan => "held while dragging: pan",
+            Snapping => "snapping on or off; held: the other for as long",
+            Fly => "with the right mouse button held: fly; the wheel sets how fast",
+            FlyUp => "up, while flying",
+            FlyDown => "down, while flying",
+            MoveFaster => "held: the camera moves faster",
+            MoveCamera => "move the camera",
+            Orbit => "held while dragging: orbit; with the right mouse button, zoom",
+            Pan => "held while dragging: pan, as the middle mouse button does",
             Zoom => "held while scrolling: zoom",
             TurnScrolled => "held while scrolling: turn the ghost",
             ContextMenu => "the menu at the cursor",
-            ArmUnderPointer => "pick up what is under the pointer, with its turn and size",
+            ListUnderPointer => "held while right-clicking: list all that lies there",
+            ArmUnderPointer => "held while clicking: pick up what is there, with its turn and size",
             SearchCatalogue => "search the cards",
             StoreyUp => "the storey above",
             StoreyDown => "the storey below",
-            TurnClockwise => "turn 15° on: the ghost, else the selection",
-            TurnCounter => "turn 15° back",
-            Less => "less of the card's amount, else of the selection's",
+            SelectTool => "no tool: only select",
+            MoveTool => "move the selection",
+            TurnTool => "turn the selection",
+            ScaleTool => "scale the selection",
+            TurnClockwise => "turn the card in hand 15° on",
+            TurnCounter => "turn it 15° back",
+            SmallerBrush => "a smaller brush",
+            LargerBrush => "a larger brush",
+            Smooth => "held while shaping the ground: smooth it",
+            Less => "less of the brush's strength, the card's amount, else the selection's",
             More => "more of it",
             NextHandle => "the next handle of the selection",
             FrameSelection => "frame the selection, or the area with none",
             PlayDay => "run the day, or stop it",
             Group => "group the selection",
+            Ungroup => "ungroup it",
+            Hide => "hide the selection, or show it",
             Reorder => "move the row marked in a list, or in the scene, up or down",
             Cut => "cut",
             StepBack => "the playhead 10 ms back",
@@ -302,6 +377,7 @@ impl EditorKey {
             NextCell => "the next cell",
             AddAnswer => "add an answer to the line",
             AnswerFields => "open or close the fields of an answer",
+            NextMessage => "keep the message and go on to the next",
         }
     }
 
@@ -314,8 +390,13 @@ impl EditorKey {
         };
         match self {
             Search => press(command, Key::P),
+            Back => press(Modifiers::ALT, Key::ArrowLeft),
+            Forward => press(Modifiers::ALT, Key::ArrowRight),
             Undo => press(command, Key::Z),
-            Redo => press(command | Modifiers::SHIFT, Key::Z),
+            Redo => Binding::Press(vec![
+                KeyboardShortcut::new(command | Modifiers::SHIFT, Key::Z),
+                KeyboardShortcut::new(command, Key::Y),
+            ]),
             CloseTab => press(command, Key::W),
             NextTab => press(command, Key::Tab),
             KeySheet => press(plain, Key::F1),
@@ -339,6 +420,7 @@ impl EditorKey {
             OpenInNewTab => press(command, Key::Enter),
             Cancel => Binding::Press(vec![ui::keys::CANCEL]),
             Move => Binding::Arrows(plain),
+            MoveCamera => Binding::HoldKeys(CAMERA_ARROWS),
             MoveUnmarked => Binding::Arrows(command),
             MarkOne => press(command, Key::Space),
             Pick => Binding::Digits(plain),
@@ -346,12 +428,21 @@ impl EditorKey {
             Copy => press(command, Key::C),
             Paste => press(command, Key::V),
             SelectAll => press(command, Key::A),
-            ToggleSelection | Zoom => Binding::Hold(command),
-            ExtendSelection | FineStep => Binding::Hold(Modifiers::SHIFT),
-            Unsnapped | TurnScrolled => Binding::Hold(Modifiers::ALT),
-            Pan => Binding::HoldKey(Key::Space),
+            ToggleSelection | Zoom | ListUnderPointer => Binding::Hold(command),
+            ExtendSelection | FineStep | MoveFaster | Smooth => Binding::Hold(Modifiers::SHIFT),
+            TurnScrolled | Orbit | ArmUnderPointer => Binding::Hold(Modifiers::ALT),
+            Pan => Binding::Hold(command | Modifiers::ALT),
+            Fly => Binding::HoldKeys(FLY),
+            FlyUp => Binding::HoldKey(Key::E),
+            FlyDown => Binding::HoldKey(Key::Q),
+            Snapping => press(plain, Key::X),
             ContextMenu => press(Modifiers::SHIFT, Key::F10),
-            ArmUnderPointer => press(plain, Key::Q),
+            SelectTool => press(plain, Key::Q),
+            MoveTool => press(plain, Key::W),
+            TurnTool => press(plain, Key::E),
+            ScaleTool => press(plain, Key::R),
+            SmallerBrush => press(plain, Key::OpenBracket),
+            LargerBrush => press(plain, Key::CloseBracket),
             SearchCatalogue => press(plain, Key::Slash),
             StoreyUp => press(plain, Key::PageUp),
             StoreyDown => press(plain, Key::PageDown),
@@ -365,18 +456,20 @@ impl EditorKey {
             ]),
             FrameSelection => press(plain, Key::F),
             Group => press(command, Key::G),
+            Ungroup => press(command | Modifiers::SHIFT, Key::G),
+            Hide => press(plain, Key::H),
             Reorder => Binding::Rows(Modifiers::ALT),
             Cut => press(command, Key::X),
             StepBack => press(plain, Key::Comma),
             StepOn => press(plain, Key::Period),
-            GripMove => press(plain, Key::G),
-            GripTurn => press(plain, Key::R),
+            GripMove => press(plain, Key::W),
+            GripTurn => press(plain, Key::E),
             AxisX => press(plain, Key::X),
             AxisY => press(plain, Key::Y),
             AxisZ => press(plain, Key::Z),
             PlayPreview | PlayDay => press(plain, Key::F8),
             NextCell | NextHandle => press(plain, Key::Tab),
-            AddAnswer => press(command, Key::Enter),
+            AddAnswer | NextMessage => press(command, Key::Enter),
             AnswerFields => press(Modifiers::ALT, Key::Enter),
         }
     }
@@ -390,8 +483,16 @@ enum Binding {
     Digits(Modifiers),
     Hold(Modifiers),
     HoldKey(Key),
+    HoldKeys([Key; 4]),
 }
 
+const FLY: [Key; 4] = [Key::W, Key::A, Key::S, Key::D];
+const CAMERA_ARROWS: [Key; 4] = [
+    Key::ArrowUp,
+    Key::ArrowLeft,
+    Key::ArrowDown,
+    Key::ArrowRight,
+];
 const DIGITS: [Key; 9] = [
     Key::Num1,
     Key::Num2,

@@ -12,7 +12,7 @@ use engine::systems::actor::{ActorModel, Appearance, BodyDef, BodyId, LookDef, L
 use engine::systems::area::Pictured;
 use engine::systems::item::{ItemDef, ItemId, Wear};
 use ui::egui::{self, Ui, Vec2};
-use ui::{chip, face, theme};
+use ui::{chip, face, space, theme};
 
 use crate::app::Editor;
 use crate::names::in_words;
@@ -51,7 +51,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         return;
     }
     stand(editor, ui, key, &content, &bodies, item);
-    ui.add_space(6.0);
+    space::group(ui);
     egui::ScrollArea::vertical()
         .id_salt(("worn", key))
         .auto_shrink([false, false])

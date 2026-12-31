@@ -13,7 +13,7 @@ use engine::systems::area::scenery::expand::SceneryChunk;
 use engine::systems::area::thing::Thing;
 use engine::systems::area::{AreaModule, AreaModuleKind, StoodWork};
 use ui::egui::{self, Color32, Pos2, Stroke, Ui};
-use ui::{controls, theme};
+use ui::{controls, space, theme};
 
 use super::draw::{self, DrawnChange};
 use super::{AreaFrame, AreaSnapshot, mapped, nodes};
@@ -312,7 +312,7 @@ pub(super) fn panel(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &Ar
     if let Some(group) = through {
         ui.label(theme::muted(format!("From {}", frame.called(group))));
     }
-    ui.add_space(6.0);
+    space::group(ui);
     ui.horizontal(|ui| {
         if controls::button(ui, "Go to it").clicked() {
             go_to(editor, view_key, frame, &worked);

@@ -12,7 +12,7 @@ use engine::{field_name, field_names};
 use serde_json::{Map, Value};
 use ui::egui::{self, Align, Layout, Ui};
 use ui::glyph::{self, Mark};
-use ui::{chip, controls, sheet, theme};
+use ui::{chip, controls, sheet, space, theme};
 
 use super::inspect::{Followups, beneath, name_field, stage_fields, without_kinds};
 use super::nodes::{self, SceneBundle, StagedGroup};
@@ -49,7 +49,7 @@ pub(super) fn show(
     let Some(group) = reader.path_of(copy.based_on).map(str::to_owned) else {
         return false;
     };
-    ui.add_space(4.0);
+    space::group(ui);
     ui.horizontal_wrapped(|ui| {
         let (_, alone) = chip::closable(ui, &format!("Based on {}", title_of_file(&group)));
         if alone {

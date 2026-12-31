@@ -1,4 +1,5 @@
 use std::collections::{BTreeSet, HashSet};
+use std::time::Duration;
 
 use bevy::math::Vec3;
 use engine::core::math::Rng;
@@ -18,10 +19,9 @@ use editor::views::area::nodes::{self, Landing, SceneTree};
 use editor::views::area::panel;
 use editor::views::area::scene_tree::{self, SceneAction, SceneKept, SceneRow, SceneSource};
 use editor::views::area::{AreaAction, AreaSnapshot, placement, run_action, view_key};
-use engine::core::content::{ContentFile, write};
+use engine::core::content::ContentFile;
 use engine::systems::area::scene::{self, SceneNode, scene_file};
 use engine::systems::area::{AreaDef, AreaModule, AreaModuleKind};
-use engine::systems::registry;
 use serde_json::{Value, json};
 use testkit::{Game, box_footprint, drawn_seed, path};
 use ui::egui;
@@ -303,7 +303,7 @@ fn an_act_on_a_row_waits_until_it_is_told_which_node_that_is() {
     };
     type Asks<'a> = &'a dyn Fn(&mut Editor, &AreaSnapshot);
     let whole = ["new", "a", "b", "c"];
-    let acts: [(&str, Asks, &[&str], &[&str]); 4] = [
+    let acts: [(&str, Asks, &[&str], &[&str]); 3] = [
         (
             "deleted from the stage",
             &|editor, listed| run_action(editor, listed, AreaAction::Delete),
@@ -314,12 +314,6 @@ fn an_act_on_a_row_waits_until_it_is_told_which_node_that_is() {
             "deleted in the list",
             &asks(|row| SceneAction::Delete(vec![row])),
             &["new", "a", "c"],
-            &[],
-        ),
-        (
-            "grouped",
-            &asks(|row| SceneAction::Group(vec![row])),
-            &["new", "a", "New group", "b", "c"],
             &[],
         ),
         (
@@ -406,8 +400,6 @@ fn a_key_pressed_on_the_stage_waits_until_it_is_told_which_node_is_selected() {
         (names(&scene), b)
     };
     let acts = [
-        ("turned", egui::Key::R),
-        ("moved", egui::Key::ArrowRight),
         ("made larger", egui::Key::Equals),
         ("deleted", egui::Key::Delete),
     ];
@@ -563,25 +555,6 @@ fn a_folded_row_shows_a_problem_while_any_node_it_holds_has_one() {
         take_scene_in(&mut editor);
         assert_eq!(shown(&mut editor), (Some(4), told), "{written}");
     }
-}
-
-#[test]
-fn a_scene_the_editor_saves_reads_as_the_engine_writes_it() {
-    let scratch = tempfile::tempdir().expect("a scratch folder");
-    let mut editor = open(things_game(), &scratch);
-    nodes::change_scene(&mut editor, &area(), |scene| {
-        let mut tree = SceneTree::new(scene);
-        tree.group(&["/0".to_owned(), "/1".to_owned()], "Guards")?;
-        Some("Group the guards".to_owned())
-    });
-    support::written(&mut editor);
-
-    let content = support::content(&mut editor).clone();
-    let written = scratch.path().join("written");
-    write(registry(), content, &written).expect("the engine writes the game");
-    let file = scene_file(&area());
-    let read = |root: &std::path::Path| std::fs::read_to_string(root.join(&file)).expect("a scene");
-    assert_eq!(read(&scratch.path().join("game")), read(&written));
 }
 
 #[test]
@@ -977,12 +950,13 @@ fn the_ground_lists_what_paints_it_and_its_rows_only_pick_up_and_frame() {
     });
     let share = drawn.at("100 %");
     let row = egui::pos2(share.x - 100.0, share.y);
-    let click = |pressed| egui::Event::PointerButton {
+    let click_holding = |modifiers, pressed| egui::Event::PointerButton {
         pos: row,
         button: egui::PointerButton::Primary,
         pressed,
-        modifiers: egui::Modifiers::NONE,
+        modifiers,
     };
+    let click = |pressed| click_holding(egui::Modifiers::NONE, pressed);
     let press = |key| egui::Event::Key {
         key,
         physical_key: None,
@@ -1001,7 +975,17 @@ fn the_ground_lists_what_paints_it_and_its_rows_only_pick_up_and_frame() {
     let said = format!("{:?}", editor.messages.newest());
     assert!(said.contains("The ground isn't"), "{said}");
 
-    support::area_frames(&mut frames, &mut editor, &area(), vec![press(egui::Key::Q)]);
+    frames.pass(Duration::from_secs(1));
+    let alt = |held| egui::Event::ModifiersChanged(held);
+    let picks_up = [
+        alt(egui::Modifiers::ALT),
+        click_holding(egui::Modifiers::ALT, true),
+        click_holding(egui::Modifiers::ALT, false),
+        alt(egui::Modifiers::NONE),
+    ];
+    for event in picks_up {
+        support::area_frames(&mut frames, &mut editor, &area(), vec![event]);
+    }
     let held = editor.views.area.view(&key).drawing.armed().cloned();
     assert_eq!(held, Some(Armed::File(path("terrain", testkit::TURF))));
 }

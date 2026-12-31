@@ -293,7 +293,7 @@ impl<Row: RowKey> TreeState<Row> {
 pub struct TreeResponse<A> {
     /// The selection, when the user changed it.
     pub selected: Option<Vec<String>>,
-    /// The row clicked with no key held, when it isn't a folder.
+    /// The row clicked to be picked alone, when it isn't a folder.
     pub clicked: Option<String>,
     /// Rows opened with Enter or a double click.
     pub activated: Vec<String>,

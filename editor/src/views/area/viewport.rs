@@ -167,6 +167,13 @@ pub struct PlayedEffect {
     pub sizes: Vec<SiteExtent>,
     pub ghost: Option<SiteExtent>,
     pub at: Seconds,
+    pub round: Option<EffectRound>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EffectRound {
+    pub number: u64,
+    pub ends: Seconds,
 }
 
 /// An effect as a viewport plays it, on the ground of the area it was begun over.
@@ -1152,6 +1159,7 @@ impl RenderedView {
             return;
         };
         let started = now.before(effect.at);
+        let until = effect.round.map(|round| started.after(round.ends));
         let as_before = self.effect.as_ref().is_some_and(
             |PlayingEffect {
                  effect: playing,
@@ -1210,7 +1218,7 @@ impl RenderedView {
                     dealer: None,
                     heading: None,
                     started,
-                    until: None,
+                    until,
                     storey: Storey::GROUND,
                 };
                 world
@@ -1235,6 +1243,7 @@ impl RenderedView {
             for entity in instances {
                 if let Some(mut instance) = world.get_mut::<VfxInstance>(*entity) {
                     instance.started = started;
+                    instance.until = until;
                 }
             }
         }

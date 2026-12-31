@@ -17,15 +17,12 @@ use crate::rows;
 use crate::user::TextSize;
 
 const WIDTH: f32 = 620.0;
-const GAP: f32 = 8.0;
 
 pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
     ui.scope(|ui| {
         ui.set_max_width(WIDTH);
         reading(editor, ui);
-        ui.add_space(GAP);
         picture(editor, ui);
-        ui.add_space(GAP);
         models(editor, ui);
     });
 }

@@ -1,4 +1,5 @@
 use editor::app::Editor;
+use editor::landing::PagePlace;
 use editor::lists;
 use editor::project::{ContentEdit, RowSelection, json_bytes};
 use editor::tabs::{EditorPage, TabsClosed, page_in_front};
@@ -102,6 +103,120 @@ fn a_page_keeps_what_was_selected_on_it_while_another_tab_is_in_front() {
     editor.next_tab();
     assert_eq!(front(&editor), Some(orc));
     assert_eq!(*editor.selection, part);
+}
+
+#[test]
+fn back_and_forward_walk_the_places_been_to_as_they_were_left() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(camp(), &scratch);
+    let mut window = Window::new(1600.0);
+    let [orc, goblin, troll] = ["orc", "goblin", "troll"].map(|name| path("npc", name));
+    let goes = |editor: &mut Editor, window: &mut Window, key| {
+        window.press(editor, key, Modifiers::ALT);
+        front(editor)
+    };
+    editor.open_path(&orc);
+    let part = RowSelection::parts("npc", &orc, vec!["drops/0".to_owned()]);
+    editor.select(part.clone());
+    editor.open_path(&goblin);
+    editor.open_page_apart(EditorPage::for_row("npc", &troll));
+    editor.show_tab(0);
+    assert!(!editor.visited.can_go_forward());
+
+    let mut back = |editor: &mut Editor| goes(editor, &mut window, Key::ArrowLeft);
+    assert_eq!(back(&mut editor), Some(troll.clone()), "to the other tab");
+    assert_eq!(back(&mut editor), Some(goblin.clone()));
+    assert_eq!(back(&mut editor), Some(orc.clone()));
+    assert_eq!(*editor.selection, part, "with what was selected there");
+    assert_eq!(
+        tabs(&editor),
+        [orc.clone(), troll.clone()],
+        "in its own tab"
+    );
+    assert_eq!(back(&mut editor), Some(orc.clone()), "there is no farther");
+    let next = goes(&mut editor, &mut window, Key::ArrowRight);
+    assert_eq!(next, Some(goblin.clone()));
+
+    editor.show_tab(1);
+    editor.close_tabs(TabsClosed::One(1));
+    editor.go_back();
+    assert_eq!(
+        front(&editor),
+        Some(troll.clone()),
+        "a closed one is opened again"
+    );
+    assert_eq!(tabs(&editor), [goblin.clone(), troll.clone()]);
+
+    editor.go_back();
+    editor.open_path(&orc);
+    assert!(
+        !editor.visited.can_go_forward(),
+        "a new place drops those ahead"
+    );
+    editor.open_path(&orc);
+    editor.go_back();
+    assert_eq!(front(&editor), Some(goblin), "the same place twice is one");
+}
+
+#[test]
+fn what_is_gone_leaves_the_places_been_to_and_what_is_renamed_is_followed() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(camp(), &scratch);
+    let [orc, goblin, troll] = ["orc", "goblin", "troll"].map(|name| path("npc", name));
+    for path in [&orc, &goblin, &orc, &troll] {
+        editor.open_path(path);
+    }
+    support::delete(&mut editor, vec![goblin]);
+    let named = editor::rows::rename(&mut editor, &orc, "chief").expect("renamed");
+    editor.finish_busy();
+    editor.go_back();
+    assert_eq!(front(&editor), Some(named));
+    assert!(!editor.visited.can_go_back(), "its two steps are one now");
+    editor.go_forward();
+    assert_eq!(front(&editor), Some(troll));
+
+    for _ in 0..40 {
+        editor.open_page(EditorPage::Help);
+        editor.open_page(EditorPage::Problems);
+    }
+    let mut steps = 0;
+    while editor.visited.can_go_back() {
+        editor.go_back();
+        steps += 1;
+    }
+    assert_eq!(steps, 49, "the oldest of fifty places are let go");
+}
+
+#[test]
+fn a_jump_within_a_page_is_a_place_to_come_back_from() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(camp(), &scratch);
+    let orc = path("npc", "orc");
+    editor.open_path(&orc);
+    let mut window = Window::low();
+    let leash =
+        |editor: &mut Editor, window: &mut Window| window.frame(editor, Vec::new()).seen("Leash");
+    assert_eq!(leash(&mut editor, &mut window), None, "far down");
+    let place = PagePlace {
+        file: orc.clone(),
+        pointer: "/leash".to_owned(),
+    };
+    editor.open_at(&place, false);
+    support::come(&editor.work.clone(), "the jump", || {
+        leash(&mut editor, &mut window)
+    });
+    window.frame(&mut editor, Vec::new());
+    let there = leash(&mut editor, &mut window).expect("it stays there");
+    let presses = |editor: &mut Editor, window: &mut Window, button| {
+        let at = egui::pos2(800.0, 200.0);
+        window.click_at(editor, at, button);
+        assert_eq!(front(editor).as_ref(), Some(&orc));
+        leash(editor, window)
+    };
+    let back = presses(&mut editor, &mut window, PointerButton::Extra1);
+    assert_eq!(back, None, "back at its top");
+    let forward = presses(&mut editor, &mut window, PointerButton::Extra2);
+    assert_eq!(forward, Some(there), "and down again as it was");
 }
 
 #[test]

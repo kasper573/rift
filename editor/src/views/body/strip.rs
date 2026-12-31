@@ -11,7 +11,7 @@ use engine::systems::actor::skeleton::ClipName;
 use ui::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use ui::glyph::{Icon, Mark, phosphor};
 use ui::input::NumberField;
-use ui::{controls, drag, face, sheet, theme};
+use ui::{controls, drag, face, sheet, space, theme};
 
 use super::BodyClip;
 use crate::app::Editor;
@@ -139,9 +139,9 @@ pub(super) fn show(
     };
     let marks = row.marks.get(&clip.name).cloned().unwrap_or_default();
     let mut changed = buttons(editor, ui, key, clip, &marks);
-    ui.add_space(6.0);
+    space::group(ui);
     changed = timeline(editor, ui, key, clip, &marks).or(changed);
-    ui.add_space(8.0);
+    space::group(ui);
     egui::ScrollArea::vertical()
         .id_salt(("marks", key))
         .auto_shrink([false, false])
@@ -167,9 +167,13 @@ fn buttons(
     ui.horizontal_wrapped(|ui| {
         let view = editor.views.body.views.view_mut(key);
         let at = view.scrub.playhead;
-        let word = if view.scrub.playing { "Pause" } else { "Play" };
+        let word = if view.scrub.goes_on() {
+            "Pause"
+        } else {
+            "Play"
+        };
         if controls::keyed(ui, word, Some(&EditorKey::PlayPreview.cap()), true).clicked() {
-            view.scrub.playing = !view.scrub.playing;
+            view.scrub.turn();
         }
         if controls::marked(ui, Mark::Plus, "Hit").clicked() {
             view.strip.marked = Some(MarkOf::Hit);
@@ -194,6 +198,9 @@ fn buttons(
         {
             view.scrub.playing = false;
             view.scrub.playhead = Millis(typed);
+        }
+        if view.plays_in_rounds() {
+            editor.views.toggles.rounds.options(ui);
         }
     });
     if editor.views.body.views.view(key).strip.choosing
@@ -311,7 +318,7 @@ fn timeline(
             rect,
             clip: clip.name.to_string(),
             lasts: length,
-            playing: view.scrub.playing,
+            playing: view.scrub.goes_on(),
             playhead: (
                 view.scrub.playhead,
                 Pos2::new(playhead, rect.min.y + RULER / 2.0),
@@ -538,7 +545,6 @@ fn table(
 
 /// Which of the body's files the clip lies in, and with how many others.
 fn file(editor: &mut Editor, ui: &mut Ui, row: &BodyDef, clip: &BodyClip) {
-    ui.add_space(8.0);
     sheet::section(ui, "The file it lies in");
     let Some(project) = editor.project.as_ref() else {
         return;

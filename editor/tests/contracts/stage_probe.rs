@@ -381,8 +381,6 @@ fn the_strip_over_a_stage_stands_whole_however_narrow_the_stage_is() {
     }
 }
 
-/// The key that goes to the search of the cards marks what it held, so that what is typed next is
-/// searched for alone.
 /// Where the ground about the stage is walked is told in the time that ground takes, however far
 /// the area reaches past it.
 #[test]
@@ -438,30 +436,6 @@ fn an_area_of_many_rooms_tells_every_part_that_isnt_joined() {
     assert_eq!(said, format!("{} parts not joined", across * down));
 }
 
-#[test]
-fn the_key_of_the_search_has_what_is_typed_replace_the_words_it_held() {
-    let scratch = tempfile::tempdir().expect("a scratch folder");
-    let mut editor = support::open(field(), &scratch);
-    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
-    let stage = probed(&mut frames, &mut editor, Vec::new()).rect;
-    let over_the_stage = vec![egui::Event::PointerMoved(stage.center())];
-    support::area_frames(&mut frames, &mut editor, &area(), over_the_stage);
-    let search = |editor: &mut Editor| {
-        let view = editor.views.area.view_mut(&view_key(&area()));
-        view.catalogue.search.clone()
-    };
-    for typed in ["barrel", "lane"] {
-        let slash = support::key(egui::Key::Slash, egui::Modifiers::NONE);
-        support::area_frames(&mut frames, &mut editor, &area(), slash);
-        support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
-        let text = vec![egui::Event::Text(typed.to_owned())];
-        support::area_frames(&mut frames, &mut editor, &area(), text);
-        assert_eq!(search(&mut editor), typed);
-        let done = support::key(egui::Key::Enter, egui::Modifiers::NONE);
-        support::area_frames(&mut frames, &mut editor, &area(), done);
-    }
-}
-
 /// Listing cards goes through the whole game, so the cards that stand stay until those asked for are
 /// listed, and a search confirmed before that picks up the first card it finds then.
 #[test]
@@ -514,6 +488,13 @@ fn a_shelf_shows_the_cards_in_sight_and_keeps_them_until_others_are_listed() {
     assert_eq!(names(&found), ["Crate 07"]);
     let found = Armed::File(path("prop", "crate_07"));
     assert_eq!(armed(&editor), Some(found));
+
+    let typed = vec![egui::Event::Text("barrel".to_owned())];
+    for events in [pressed(egui::Key::Slash), Vec::new(), typed] {
+        catalogue(&mut frames, &mut editor, events);
+    }
+    let view = editor.views.area.view(&view_key(&area()));
+    assert_eq!(view.catalogue.search, "barrel", "in place of what it held");
 }
 
 #[test]

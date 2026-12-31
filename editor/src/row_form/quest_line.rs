@@ -47,7 +47,6 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     if stops.is_empty() {
         return;
     }
-    ui.add_space(12.0);
     let top = ui.cursor().min;
     form::section_count(ui, TITLE, stops.len());
     let rect = egui::Rect::from_min_max(top, ui.min_rect().max);

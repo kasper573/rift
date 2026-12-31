@@ -359,6 +359,7 @@ pub fn look() -> Look {
         },
         clouds: CloudLook {
             height: Meters(150.0),
+            looks_high: Meters(6000.0),
             speed: MetersPerSec(Meters(2.5)),
             fair_shade: 0.35,
             storm_shade: 0.9,

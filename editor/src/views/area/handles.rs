@@ -230,7 +230,7 @@ pub(super) fn fitting_under(
 }
 
 /// How far `point` lies from the stretch between `from` and `to`.
-fn from_stretch(point: Pos2, from: Pos2, to: Pos2) -> f32 {
+pub(super) fn from_stretch(point: Pos2, from: Pos2, to: Pos2) -> f32 {
     let along = to - from;
     let share = match along.length_sq() {
         length if length > 0.0 => ((point - from).dot(along) / length).clamp(0.0, 1.0),
@@ -340,6 +340,7 @@ pub(super) fn shown(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Vec<S
         }));
         return shown;
     }
+    shown.extend(super::gizmo::shown(editor, view_key, frame));
     let Some((_, module)) = alone(editor, frame) else {
         return shown;
     };
@@ -608,7 +609,7 @@ pub(super) fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, 
         && let Some((module, piece)) = view.carried.as_ref().and_then(Carried::reshaped)
         && let Some(to) = carried::carried_ground(editor, view_key, frame)
     {
-        let (handle, fine) = (*handle, carried::is_fine(frame));
+        let (handle, fine) = (*handle, frame.unsnapped);
         match dragged((module, piece), handle, *from, to, fine) {
             Ok(AreaModule::Building(building)) => {
                 if let Handle::RoomSide { storey, .. } = handle {

@@ -94,6 +94,7 @@ fn region_id(region: EditorRegion) -> Id {
 
 pub fn show(editor: &mut Editor, ctx: &Context) {
     apply_preferences(editor, ctx);
+    keep_fly_speed(editor);
     ui::letters::draw_ahead(ctx);
     crate::busy::show(editor, ctx);
     shortcuts(editor, ctx);
@@ -122,6 +123,18 @@ pub fn show(editor: &mut Editor, ctx: &Context) {
     if editor.dialogs.is_empty() && ctx.input_mut(|i| EditorKey::WalkRegions.consume(i)) {
         walk_regions(editor, ctx);
     }
+    // Only now, as a page that asks for a button of the mouse to bind takes these too.
+    let pressed = |button| {
+        let is_it = move |event: &egui::Event| matches!(event, egui::Event::PointerButton { button: of, pressed: true, .. } if *of == button);
+        ctx.input(|input| input.events.iter().any(is_it))
+    };
+    if editor.dialogs.is_empty() {
+        if pressed(egui::PointerButton::Extra1) {
+            editor.go_back();
+        } else if pressed(egui::PointerButton::Extra2) {
+            editor.go_forward();
+        }
+    }
     PlayedBeside::show(editor, ctx);
     line(editor, ctx, under_bar);
     ring_region(ctx);
@@ -135,6 +148,14 @@ pub fn show(editor: &mut Editor, ctx: &Context) {
     }
     if editor.project.as_ref().is_some_and(Project::following) {
         ctx.request_repaint();
+    }
+}
+
+fn keep_fly_speed(editor: &mut Editor) {
+    let speed = editor.views.camera.speed;
+    if speed != editor.settings.fly_speed && !editor.views.camera.is_busy() {
+        editor.settings.fly_speed = speed;
+        editor.save_settings();
     }
 }
 
@@ -172,6 +193,8 @@ pub fn shortcuts(editor: &mut Editor, ctx: &Context) {
     }
     let pressed = ctx.input_mut(|i| {
         [
+            EditorKey::Back,
+            EditorKey::Forward,
             EditorKey::Search,
             EditorKey::New,
             EditorKey::NextTab,
@@ -193,6 +216,8 @@ pub fn shortcuts(editor: &mut Editor, ctx: &Context) {
     for key in pressed {
         match key {
             EditorKey::Search if editor.project.is_some() => editor.search.reach(),
+            EditorKey::Back => editor.go_back(),
+            EditorKey::Forward => editor.go_forward(),
             EditorKey::New => lists::new_by_key(editor),
             EditorKey::NextTab => editor.next_tab(),
             EditorKey::CloseTab => editor.close_tabs(TabsClosed::One(editor.tabs.front())),

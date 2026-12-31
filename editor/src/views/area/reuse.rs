@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use ui::egui::{self, RichText};
 use ui::input::InputField;
-use ui::{dialog, form, theme};
+use ui::{dialog, form, space, theme};
 
 use engine::core::content::{Content, ContentFile, FolderReader, parent_of};
 use engine::core::math::{Pos, Rect};
@@ -51,7 +51,7 @@ pub(crate) fn save_for_reuse_dialog(
     let mut answer = None;
     dialog::card(ctx, "save for reuse", 420.0, |ui| {
         ui.label(RichText::new("Save for reuse").strong().size(18.0));
-        ui.add_space(8.0);
+        space::group(ui);
         form::kv(ui, "name", |ui| {
             let response = InputField::new(&mut asked.name)
                 .hint("what it is, such as Well")
@@ -60,11 +60,11 @@ pub(crate) fn save_for_reuse_dialog(
                 response.request_focus();
             }
         });
-        ui.add_space(6.0);
+        space::group(ui);
         if let Some(error) = &asked.error {
             ui.colored_label(theme::DANGER, error);
         }
-        ui.add_space(8.0);
+        space::group(ui);
         answer = dialog::AnswerRow::new("Save", crate::modal::CANCEL).show(ui);
     });
     match answer {

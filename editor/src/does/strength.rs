@@ -77,22 +77,13 @@ struct Given {
     takes: Option<Vec<(String, f64)>>,
 }
 
+pub(super) fn is_told(cx: &mut FormCx) -> bool {
+    givers(cx).is_some_and(|givers| !givers.all.is_empty())
+}
+
 /// Draws the part on the page of a status that a skill or an item gives.
 pub(super) fn show(ui: &mut Ui, cx: &mut FormCx) {
-    let (Some(content), Some(key)) = (cx.content.clone(), cx.row_key.clone()) else {
-        return;
-    };
-    let Some(status) = content.by_path::<StatusEffectDef>(&key) else {
-        return;
-    };
-    let StatusGivers(known) = &mut cx.state.given;
-    let of = known.entry(key).or_default();
-    let picked = of.picked.clone();
-    let asked = (cx.project.content_generation, picked.clone());
-    let givers = (of.givers).of((&cx.project.work, &STANDING), asked, move || {
-        Givers::of(&content, status, picked.as_deref())
-    });
-    let Some(givers) = givers else {
+    let Some(givers) = givers(cx) else {
         return;
     };
     let Some(giver) = givers.all.get(givers.picked) else {
@@ -152,6 +143,19 @@ pub(super) fn show(ui: &mut Ui, cx: &mut FormCx) {
     {
         givers.picked = paths.into_iter().nth(picked);
     }
+}
+
+fn givers<'c>(cx: &'c mut FormCx) -> Option<&'c Givers> {
+    let (content, key) = (cx.content.clone()?, cx.row_key.clone()?);
+    let status = content.by_path::<StatusEffectDef>(&key)?;
+    let StatusGivers(known) = &mut cx.state.given;
+    let of = known.entry(key).or_default();
+    let picked = of.picked.clone();
+    let asked = (cx.project.content_generation, picked.clone());
+    let givers = (of.givers).of((&cx.project.work, &STANDING), asked, move || {
+        Givers::of(&content, status, picked.as_deref())
+    });
+    givers.map(|givers| &*givers)
 }
 
 impl Givers {

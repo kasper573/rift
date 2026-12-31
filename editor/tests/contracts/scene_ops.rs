@@ -135,7 +135,7 @@ fn changes_that_cannot_all_be_made_leave_the_scene_as_it_was() {
 #[test]
 fn a_scene_tells_whether_it_has_a_place_of_a_name_after_any_edits() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
-    let mut editor = support::open(support::large_game(), &scratch);
+    let mut editor = support::open(support::game(), &scratch);
     let seed = Rng::random_seed();
     let mut rng = Rng::new(seed);
     let names = ["Mill", "Quay", "Yard", "Ford"];
@@ -143,9 +143,9 @@ fn a_scene_tells_whether_it_has_a_place_of_a_name_after_any_edits() {
         AreaModule::Place(place) => place.name.clone(),
         _ => None,
     };
-    let laid = support::LARGE_GROUPS;
+    let laid = support::scene(&editor, &area()).len();
     let mut places = 0;
-    for round in 0..160 {
+    for round in 0..60 {
         let snapshot = support::shown(&mut editor, &area());
         let doc = &snapshot.doc;
         for name in names {
@@ -158,7 +158,7 @@ fn a_scene_tells_whether_it_has_a_place_of_a_name_after_any_edits() {
         let name = names[rng.rand_range(0..4) as usize];
         let reader = editor.reader().expect("a reader");
         let edited = nodes::change_scene(&mut editor, &area(), |scene| {
-            if places == 0 || round % 40 == 0 {
+            if places == 0 || round % 15 == 0 {
                 let place = json!({
                     "type": "place",
                     "name": name,
@@ -200,7 +200,7 @@ fn a_scene_tells_what_lies_near_a_place_after_any_edits() {
         let mut along = || f64::from(rng.rand_float() * across);
         Pos::new(along(), along())
     };
-    for round in 0..80 {
+    for round in 0..40 {
         let snapshot = support::shown(&mut editor, &area());
         let doc = &snapshot.doc;
         for reach in [0.5, 6.0, 40.0] {

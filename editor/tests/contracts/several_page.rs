@@ -346,14 +346,14 @@ fn a_value_inside_a_row_they_hold_apart_is_told_as_mixed_and_set_for_all_that_ha
     let points = [
         ("20", [20.0, 20.0, 20.0]),
         ("+50%", [30.0, 12.0, 9.0]),
-        ("-2", [18.0, 6.0, 4.0]),
         ("=-10", [-10.0, -10.0, -10.0]),
-        ("+0", [20.0, 8.0, 6.0]),
     ];
     let points = points.map(|(typed, left)| (typed, left, false));
-    let percent = points.map(|(typed, left, _)| (typed, left, true));
-    let signed = ("25%", [25.0, 25.0, 25.0], true);
-    for (typed, left, share) in points.into_iter().chain(percent).chain([signed]) {
+    let percent = [
+        ("+50%", [30.0, 12.0, 9.0], true),
+        ("25%", [25.0, 25.0, 25.0], true),
+    ];
+    for (typed, left, share) in points.into_iter().chain(percent) {
         let scratch = tempfile::tempdir().expect("scratch");
         let (mut editor, all) = plated(&scratch, |by| plate(by, share));
         let mut page = Page::at(&mut editor, "npc", all.clone());

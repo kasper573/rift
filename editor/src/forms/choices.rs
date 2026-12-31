@@ -154,12 +154,8 @@ fn own_fields(ui: &mut Ui, cx: &mut FormCx, own: Own, value: &mut Value, path: &
     {
         cells::label(ui, cx, only);
     }
-    let room = CellRoom::shared(
-        ui,
-        cx,
-        &cells,
-        (ui.available_width(), std::slice::from_ref(value)),
-    );
+    let room = cells::room_beside_labels(ui, &cells, ui.available_width());
+    let room = CellRoom::shared(ui, cx, &cells, (room, std::slice::from_ref(value)));
     let changed = cells::labelled(ui, cx, (own.of, &cells, room), value, path);
     cells::wrong(ui, cx, &cells, value, path);
     changed

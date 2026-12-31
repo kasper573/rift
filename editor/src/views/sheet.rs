@@ -7,7 +7,7 @@ use engine::systems::actor::skeleton::{ClipName, JointName, PieceGroupKey, PlayN
 use ui::draft::{clear_draft, draft_of, set_draft};
 use ui::egui::{self, Rect, Response, Ui};
 use ui::input::{InputField, NumberField};
-use ui::{controls, dialog, face, form, panel, theme, words};
+use ui::{controls, dialog, face, form, panel, space, theme, words};
 
 use crate::app::Editor;
 use crate::import::rig::MATCHED;
@@ -41,7 +41,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let room = ui.available_height() * SHARE_OF_PAGE;
     let shown = panel::tile_across(ui, false, |ui| {
         panel::title(ui, "Brought in");
-        ui.add_space(4.0);
+        space::group(ui);
         let area = egui::ScrollArea::vertical()
             .id_salt(("import sheet of", key))
             .max_height(room)
@@ -52,7 +52,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         if let Some(refused) = &open.refused {
             form::error_line(ui, Some(refused));
         }
-        ui.add_space(6.0);
+        space::group(ui);
         ui.horizontal(|ui| {
             let create = controls::primary(ui, made_word(&open.becomes));
             let cancel = controls::button(ui, "Cancel");
@@ -65,7 +65,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
             }
         });
     });
-    ui.add_space(8.0);
+    space::group(ui);
     editor.views.sheet = Some(open);
     let told = ShownImportSheet {
         rect: shown.response.rect,

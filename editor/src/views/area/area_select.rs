@@ -568,9 +568,7 @@ fn viewed(camera: &OrbitCamera, area: &AreaDef, slots: Vec<CharacterPlace>) -> O
         eye: centimetres(eye),
         eye_height: Meters(hundredth(eye_height.0)),
         target: centimetres(camera.target),
-        target_height: Meters(hundredth(
-            camera.through.map_or(0.0, |through| through.lift.0),
-        )),
+        target_height: Meters(hundredth(camera.lift.0)),
         fov: camera.lens(),
         slots,
     }

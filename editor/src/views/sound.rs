@@ -38,7 +38,7 @@ use crate::views::area::hour::ShownSky;
 use crate::views::own_row::OwnRow;
 use serde_json::{Map, Value};
 use ui::glyph::{self, Mark};
-use ui::{controls, face};
+use ui::{controls, face, space};
 
 const SPOKEN_SAMPLE: &str = "The quick brown fox jumps over the lazy dog";
 
@@ -406,7 +406,7 @@ pub(crate) fn fields(
             ui.label(face::small_faint("or drop a WAV or a FLAC on the page"));
         }
     }
-    ui.add_space(6.0);
+    space::group(ui);
     let mut changed = FormChange::default();
     if let Value::Object(object) = value {
         for tuned in &SFX_TUNE_FIELDS {
@@ -438,7 +438,7 @@ pub(crate) fn fields(
     if clip.is_none() {
         return (changed, asked);
     }
-    ui.add_space(6.0);
+    space::group(ui);
     ui.horizontal(|ui| {
         if controls::marked(ui, Mark::Edit, "Edit in the audio program").clicked() {
             asked = Some(SoundAct::Edit);

@@ -8,13 +8,16 @@ use bevy_time::Time;
 use engine::core::content::{Content, ContentFile, ContentId};
 use engine::core::jobs::Handoff;
 use engine::core::math::Rng;
+use engine::core::script::run::FlowRunner;
 use engine::core::tick::{self, Planners, Tick};
 use engine::core::time::{UnixMillis, UtcHour, WallClock};
 use engine::core::units::Seconds;
 use engine::core::work::Work;
 use engine::systems::history::HistoryNews;
 use engine::systems::notification::NotificationSent;
-use engine::systems::{TICK_HZ, area_state, plug_ins};
+use engine::systems::{
+    TICK_HZ, actor, area_state, combat, movement, npc, plug_ins, roster, skill, spawn_scripts, stat,
+};
 
 use crate::notices::{self, Notified};
 
@@ -107,6 +110,22 @@ impl Sim {
             self.add(tick::run);
         }
         self.world.resource_mut::<Tick>().add(planners);
+        self
+    }
+
+    pub fn plays_fights(&mut self) -> &mut Sim {
+        self.plan((
+            skill::using::StepSkillUses::default(),
+            roster::ListRoster::default(),
+            npc::ApproachWatchers::default(),
+            FlowRunner::default(),
+            npc::body::DriveBodies::default(),
+            movement::AdvanceWalks::default(),
+            stat::SettleVitals::default(),
+            actor::SettleActions::default(),
+        ))
+        .add(combat::defeats);
+        spawn_scripts(&mut self.world);
         self
     }
 

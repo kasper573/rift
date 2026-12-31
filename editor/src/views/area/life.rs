@@ -21,7 +21,7 @@ use ui::egui::{self, Ui};
 use ui::field::{self, FieldRoom, FieldRow, FieldState};
 use ui::form;
 use ui::input::{InputField, NumberField};
-use ui::{chip, face, sheet, theme};
+use ui::{chip, face, sheet, space, theme};
 
 use super::draw::box_outline;
 use super::{nodes, shapes};
@@ -143,7 +143,7 @@ fn who_lives(ui: &mut Ui, cx: &mut FormCx, life: &mut Life, path: &str) -> FormC
     };
     let mut changed = forms::list_in(ui, cx, life, (path, who), own);
     changed |= how_they_come(ui, cx, &mut life.who, &listed, come);
-    ui.add_space(4.0);
+    space::group(ui);
     changed
 }
 
@@ -168,7 +168,7 @@ fn in_rounds(
     ] {
         changed |= forms::of_type_only(ui, cx, waves, path, &[settled]);
     }
-    ui.add_space(4.0);
+    space::group(ui);
     let rounds = field!(LifeWaves, rounds);
     for (at, round) in waves.rounds.iter().enumerate() {
         let line = said_round(cx.project, round);
@@ -185,7 +185,7 @@ fn in_rounds(
         edited: Some(edited),
     };
     changed |= forms::list_in(ui, cx, waves, (path, rounds), own);
-    ui.add_space(4.0);
+    space::group(ui);
     changed.is_some()
 }
 
@@ -964,7 +964,7 @@ pub(super) fn from_npc(ui: &mut Ui, cx: &mut FormCx, npc: &str) {
     if let Some(health) = row.stats.0.get(&StatKind::Health) {
         form::kv_text(ui, "health", health.to_string());
     }
-    ui.add_space(4.0);
+    space::group(ui);
     let name = forms::name_of_thing(cx.project, npc);
     let link = chip::colored(ui, format!("{name} →"), theme::INPUT, theme::CODE)
         .on_hover_text(format!("Open {name}"));

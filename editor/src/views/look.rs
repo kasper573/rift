@@ -18,7 +18,7 @@ use serde_json::Value;
 use ui::egui::{self, Pos2, Ui, Vec2};
 use ui::field::{Beside, FieldRoom};
 use ui::input::{self, NumberField};
-use ui::{chip, controls, ends, face, form, panel, sheet, theme};
+use ui::{chip, controls, ends, face, form, panel, sheet, space, theme};
 
 use super::{ViewMap, look_paste, spreadsheet};
 use crate::app::Editor;
@@ -151,7 +151,7 @@ pub(crate) fn shown_beside<Row: ContentFile>(
         crate::shell::preview_heading(ui);
         row_form::preview::show(editor, ui, Row::TABLE, key);
         does::run::player(editor, ui, Row::TABLE, key, PlayerPlace::UnderPreview);
-        ui.add_space(12.0);
+        space::group(ui);
         under(editor, ui, &row);
     });
 }
@@ -382,7 +382,7 @@ fn fitted(
     if laid_over.is_some() {
         edit = LookEdit::if_changed(own_parts(ui, look)).or(edit);
     }
-    ui.add_space(6.0);
+    space::group(ui);
     // On a page the thing is seen beside it, which says there what it waits for.
     let waits = |ui: &mut Ui, why: &str| {
         if place == CardPlace::Alone {

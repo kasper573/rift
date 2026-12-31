@@ -41,8 +41,16 @@ const SKY_PI: f32 = 3.1415927;
 
 var<private> looking: vec3<f32>;
 
+// As high under the clouds as they look: a share of its height, as they are shown that much
+// farther off than they lie.
 fn eye() -> vec3<f32> {
-    return view.world_position;
+    let at = view.world_position;
+    return vec3<f32>(at.x, at.y / heavens.cloud_afar, at.z);
+}
+
+fn follow_eye() {
+    let at = view.world_position.xz + heavens.origin;
+    cloud_follows = at * (1.0 - 1.0 / heavens.cloud_afar);
 }
 
 fn look() -> vec3<f32> {
@@ -86,6 +94,7 @@ fn vertex(@location(0) position: vec3<f32>) -> SkyOutput {
 @fragment
 fn fragment(in: SkyOutput) -> @location(0) vec4<f32> {
     looking = normalize(in.way);
+    follow_eye();
     read_weather();
     let sky = vfx(sky_uv(looking));
     return vec4<f32>(sky.rgb * SKY_NITS * view.exposure, sky.a);
@@ -105,6 +114,7 @@ fn vertex(@location(0) position: vec3<f32>) -> SkyOutput {
 @fragment
 fn fragment(in: SkyOutput) -> @location(0) vec4<f32> {
     looking = sky_way(in.position.xy / view.viewport.zw);
+    follow_eye();
     read_weather();
     let sky = vfx(sky_uv(looking));
     return vec4<f32>(sky_air(looking) * (1.0 - sky.a) + sky.rgb * SKY_NITS, 1.0);

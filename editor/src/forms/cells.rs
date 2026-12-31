@@ -278,16 +278,31 @@ pub(super) fn labelled(
 ) -> FormChange {
     let mut changed = FormChange::default();
     for cell in cells {
-        if let Cell::Field(field) = cell
-            && cells.len() > 1
-            && !SchemaMark::Unnamed.is_on(field.1)
-        {
-            label(ui, cx, *field);
+        if let Some(field) = is_labelled(cells, cell) {
+            label(ui, cx, field);
         }
         let cell = std::slice::from_ref(cell);
         changed |= show(ui, cx, (item, cell, room), entry, path);
     }
     changed
+}
+
+fn is_labelled<'c>(cells: &[Cell<'c>], cell: &Cell<'c>) -> Option<NamedField<'c>> {
+    match cell {
+        Cell::Field(field) if cells.len() > 1 && !SchemaMark::Unnamed.is_on(field.1) => {
+            Some(*field)
+        }
+        _ => None,
+    }
+}
+
+pub(super) fn room_beside_labels(ui: &Ui, cells: &[Cell], room: f32) -> f32 {
+    let gap = ui.spacing().item_spacing.x;
+    let labels = cells.iter().filter_map(|cell| is_labelled(cells, cell));
+    let widths = labels.map(|(name, field)| {
+        CELL_GAP + title_width(ui, &schema::label(name, field).to_lowercase()) + gap
+    });
+    room - widths.sum::<f32>()
 }
 
 /// What the field `name` is called, on the line of its box, before it.

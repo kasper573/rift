@@ -7,6 +7,7 @@ use engine::{field, field_name, field_names};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use ui::egui::Ui;
+use ui::space;
 
 use crate::does::{self, DamageAtRanks};
 use crate::forms::{
@@ -182,7 +183,7 @@ fn ranks(ui: &mut Ui, cx: &mut FormCx, skill: &mut Map<String, Value>) -> FormCh
         None => {}
     }
     changed |= more_rows(ui, cx, skill, steps, passive);
-    ui.add_space(4.0);
+    space::group(ui);
     changed
 }
 

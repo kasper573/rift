@@ -1,4 +1,4 @@
-//! The top bar: the game's menu, undo and redo, the search, how the
+//! The top bar: the game's menu, back and forward, undo and redo, the search, how the
 //! game stands, and playing it.
 
 use engine::systems::probe::{EditorPlay, EditorRegion, EditorSaved, EditorTopBar};
@@ -69,6 +69,16 @@ fn going(editor: &mut Editor, ui: &mut Ui) {
     }
     ui.add_space(6.0);
     let hint = |does: &str, key: EditorKey| format!("{does} ({})", key.name());
+    let back = editor.visited.can_go_back();
+    if controls::tool(ui, Mark::Back, &hint("Back", EditorKey::Back), back).clicked() {
+        editor.go_back();
+    }
+    let forward = editor.visited.can_go_forward();
+    let said = hint("Forward", EditorKey::Forward);
+    if controls::tool(ui, Mark::Arrow, &said, forward).clicked() {
+        editor.go_forward();
+    }
+    ui.add_space(6.0);
     let (steps, redoable) = history::steps_either_way(editor);
     let undoable = steps > 0 || editor.views.area.lays();
     if controls::tool(ui, Mark::Undo, &hint("Undo", EditorKey::Undo), undoable).clicked() {

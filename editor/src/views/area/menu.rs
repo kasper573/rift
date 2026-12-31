@@ -130,12 +130,7 @@ pub(super) fn show_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, frame:
             }
         };
         if under {
-            row(
-                ui,
-                "More of this",
-                Some(EditorKey::ArmUnderPointer),
-                MenuAction::MoreOfThis,
-            );
+            row(ui, "More of this", None, MenuAction::MoreOfThis);
         }
         row(
             ui,
@@ -171,7 +166,7 @@ pub(super) fn show_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, frame:
                 Some(_) => row(
                     ui,
                     "Ungroup",
-                    None,
+                    Some(EditorKey::Ungroup),
                     MenuAction::Scene(SceneAction::Ungroup(selected.clone())),
                 ),
                 None => row(
@@ -181,6 +176,12 @@ pub(super) fn show_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, frame:
                     MenuAction::Scene(SceneAction::Group(selected.clone())),
                 ),
             }
+            row(
+                ui,
+                "Hide",
+                Some(EditorKey::Hide),
+                MenuAction::Scene(SceneAction::Hide(selected.clone())),
+            );
             row(
                 ui,
                 "Save for reuse…",

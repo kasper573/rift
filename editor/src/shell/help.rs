@@ -3,7 +3,7 @@
 use strum::VariantArray;
 use ui::egui::{self, Id, Ui};
 use ui::find::Sought;
-use ui::{controls, face, input, sheet, theme};
+use ui::{controls, face, input, sheet, space, theme};
 
 use crate::keymap::{EditorKey, KeyScope};
 
@@ -19,7 +19,7 @@ pub(super) fn show(ui: &mut Ui) {
         ui.set_max_width(COLUMN);
         input::clearable_search(ui, &mut filter, "Filter the keys", "Clear the filter");
     });
-    ui.add_space(6.0);
+    space::group(ui);
     let needle = filter.trim().to_owned();
     ui.data_mut(|data| data.insert_temp(id, filter));
     let keys = EditorKey::VARIANTS;
@@ -50,7 +50,7 @@ pub(super) fn show(ui: &mut Ui) {
                             ui.end_row();
                         }
                     });
-                ui.add_space(10.0);
+                space::group(ui);
             }
         }
     });

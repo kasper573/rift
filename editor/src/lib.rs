@@ -60,4 +60,5 @@ pub mod unused;
 mod usages;
 pub mod user;
 pub mod views;
+pub mod visited;
 pub mod widgets;

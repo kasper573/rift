@@ -17,9 +17,11 @@ pub mod preview_face;
 pub mod prop;
 pub mod recipe_book;
 pub(crate) mod returned;
+pub mod rounds;
 pub(crate) mod sheet;
 pub mod shop;
 pub mod skill;
+pub(crate) mod snapping;
 pub mod sound;
 pub mod spreadsheet;
 pub mod stage;
@@ -73,7 +75,7 @@ pub(crate) struct EditorCamera;
 pub struct EditorViews {
     pub gltfs: crate::project::GltfCache,
     /// The files the world reads its assets from, as they stood at the generation beside them.
-    shared_files: Option<(u64, crate::project::ProjectFiles)>,
+    pub(crate) shared_files: Option<(u64, crate::project::ProjectFiles)>,
     pub area: area::AreaViews,
     pub steps: steps::StepsViews,
     pub body: body::BodyViews,
@@ -98,6 +100,7 @@ pub struct EditorViews {
     /// The moment the views show, by the clock their effects play by.
     pub now: Option<UnixMillis>,
     pub toggles: stage::StageToggles,
+    pub camera: area::camera::CameraHand,
 }
 
 impl EditorViews {

@@ -7,8 +7,6 @@ use editor::views::area::problems;
 use engine::core::content::{LoadPurpose, fields_file};
 use engine::systems;
 use engine::systems::area::AreaDef;
-use engine::systems::npc::NpcDef;
-use engine::systems::stat::StatKind;
 use serde_json::{Value, json};
 use testkit::path;
 
@@ -162,35 +160,6 @@ fn a_thing_that_loses_what_only_it_can_say_is_listed_and_leaves_the_rest_open_to
     support::settled(&mut editor);
     assert_eq!(problems(&editor), Vec::<String>::new());
     assert_eq!(standing(&mut editor), Ok(()));
-}
-
-/// What a thing takes from its base follows the base through a rename, and becomes its own once
-/// the base goes.
-#[test]
-fn a_base_renamed_is_followed_and_a_base_deleted_leaves_what_it_said() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(camp(), &scratch);
-    let (orc, chief) = (path("npc", "orc"), path("npc", "chief"));
-    let laid = |editor: &mut Editor| {
-        let chief = editor.read::<NpcDef>(&chief).expect("a project");
-        let chief = chief.expect("the chief reads");
-        (chief.name.clone(), chief.stats.get(StatKind::Health))
-    };
-    let was = laid(&mut editor);
-
-    rows::rename(&mut editor, &orc, "ork").expect("renamed");
-    support::settled(&mut editor);
-    assert_eq!(
-        fields(&mut editor, &chief),
-        json!({ "based_on": path("npc", "ork"), "name": "Chief" })
-    );
-    assert_eq!(laid(&mut editor), was);
-
-    support::delete(&mut editor, vec![path("npc", "ork")]);
-    support::settled(&mut editor);
-    let alone = fields(&mut editor, &chief);
-    assert_eq!(alone.get("based_on"), None, "{alone}");
-    assert_eq!(laid(&mut editor), was);
 }
 
 #[test]

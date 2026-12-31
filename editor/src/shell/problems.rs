@@ -4,7 +4,7 @@ use ui::controls;
 use ui::egui::{self, Align, Layout, Ui};
 use ui::glyph::{self, Mark};
 use ui::link::{self, LinkPress};
-use ui::{ends, face, form, ink, panel, theme, words};
+use ui::{ends, face, form, ink, panel, space, theme, words};
 
 use crate::app::Editor;
 use crate::findings::{self, Finding, Mend};
@@ -85,7 +85,7 @@ impl ProblemPart {
                 ui.label(face::secondary(words::thousands(self.found.len())));
             });
             form::rule(ui);
-            ui.add_space(6.0);
+            space::group(ui);
         }
         for finding in &self.found {
             if let Some(step) = self.line(editor, ui, finding) {
@@ -231,7 +231,7 @@ pub(super) fn report(ui: &mut Ui, text: &str) -> Option<ReportAction> {
             action = Some(ReportAction::Close);
         }
     });
-    ui.add_space(8.0);
+    space::group(ui);
     panel::well().show(ui, |ui| {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.set_width(ui.available_width());

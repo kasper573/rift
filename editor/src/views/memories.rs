@@ -13,7 +13,7 @@ use ui::glyph::Mark;
 use ui::input::{self, InputField};
 use ui::list_row;
 use ui::menu;
-use ui::{chip, controls, drag, ink, theme, words};
+use ui::{chip, controls, drag, ink, space, theme, words};
 
 use crate::app::Editor;
 use crate::deletion;
@@ -373,7 +373,7 @@ fn adder(editor: &mut Editor, ui: &mut Ui, list: &str) {
         .adding
         .take_if(|adding| adding.list == list);
     let Some(adding) = adding else {
-        ui.add_space(4.0);
+        space::group(ui);
         if list_row::adder(ui, true, &words::capitalised(MemoryDef::ONE)).clicked() {
             editor.views.memories.adding = Some(AddedMemory {
                 list: list.to_owned(),

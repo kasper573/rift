@@ -4,7 +4,7 @@
 use ui::egui::{self, Rect, Sense, Ui, UiBuilder, Vec2};
 use ui::glyph::{self, Mark};
 use ui::input::{self, InputField};
-use ui::{controls, face, field, link, list_row, words};
+use ui::{controls, face, field, link, list_row, space, words};
 
 use super::rows::{SheetShown, SpreadsheetRow};
 use super::{CellEdit, Drawn, OpenedCell, page_of};
@@ -250,7 +250,7 @@ pub(crate) fn begin_new(editor: &mut Editor, table: &str) {
 
 /// What adds a row at the end of a table of the rules: it asks for its name.
 pub(super) fn adder(editor: &mut Editor, ui: &mut Ui, table: &str) {
-    ui.add_space(4.0);
+    space::group(ui);
     let state = editor.views.spreadsheet.view_or_default(table);
     let new = state
         .naming
@@ -375,7 +375,7 @@ pub(super) fn foot(editor: &mut Editor, ui: &mut Ui, table: &str) {
         .names
         .clone();
     let count = words::counted(marked.len(), &lists::one_of_kind(table));
-    ui.add_space(4.0);
+    space::group(ui);
     ui.horizontal(|ui| {
         ui.label(face::small_faint(format!("{count} marked")));
         if !rules::lists(table)

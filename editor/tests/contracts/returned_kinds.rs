@@ -246,9 +246,9 @@ fn a_file_a_colleague_finished_is_taken_as_it_is_and_kept() {
 
 #[test]
 fn an_export_by_hand_is_repaired_from_the_version_kept_and_is_one_step() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = with_kept(&scratch);
     for kind in kinds() {
-        let scratch = tempfile::tempdir().expect("scratch");
-        let mut editor = with_kept(&scratch);
         let exported = put_together_anew(&kind.exported);
         let taken = found_saved(&mut editor, &scratch, &kind.file, &exported);
         let drawn = page(&mut editor, &kind);
@@ -341,9 +341,9 @@ fn a_list_put_away_opens_in_sight_from_the_menu_however_far_down_its_page_is() {
 
 #[test]
 fn an_export_the_editor_set_up_is_trusted_whole() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = with_kept(&scratch);
     for kind in kinds() {
-        let scratch = tempfile::tempdir().expect("scratch");
-        let mut editor = with_kept(&scratch);
         saved_elsewhere(&mut editor, &scratch, &kind.file, &meant(&kind.exported));
 
         let taken = standing(&mut editor, &kind.file);
@@ -354,6 +354,14 @@ fn an_export_the_editor_set_up_is_trusted_whole() {
         assert!(!model.take_mark(), "{}: the mark is gone", kind.called);
         assert!(!told(&editor, &kind.file).is_empty(), "{}", kind.called);
     }
+    let lantern = kinds().remove(0);
+    let larger = testkit::boxes_glb(&[(Vec3::ZERO, Vec3::splat(1.5))], "glass", [1.0; 4]);
+    saved_elsewhere(&mut editor, &scratch, &lantern.file, &meant(&larger));
+    let told = told(&editor, &lantern.file);
+    assert!(
+        told.iter().any(|says| says.starts_with("Shape")),
+        "what changed is told: {told:?}"
+    );
 }
 
 #[test]

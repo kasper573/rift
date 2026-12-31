@@ -14,7 +14,7 @@ use engine::systems::skill::SkillDef;
 use engine::{field, field_name, field_names};
 use serde_json::{Map, Value};
 use ui::egui::{self, Ui};
-use ui::{controls, face, words};
+use ui::{controls, face, space, words};
 
 use crate::app::Editor;
 use crate::forms::{self, FormAction, FormChange, FormCx, PageTerms, name_of_thing};
@@ -59,7 +59,6 @@ fn taught(ui: &mut Ui, cx: &mut FormCx, class: &mut Map<String, Value>) -> FormC
     let skills: Vec<String> = nodes
         .filter_map(|node| Some(node.pointer(at)?.as_str()?.to_owned()))
         .collect();
-    ui.add_space(8.0);
     forms::headed(ui, cx, "Skills it teaches");
     if skills.is_empty() {
         ui.label(face::small_faint("None yet"));
@@ -76,7 +75,7 @@ fn taught(ui: &mut Ui, cx: &mut FormCx, class: &mut Map<String, Value>) -> FormC
         pointer: None,
         values: names,
     });
-    ui.add_space(6.0);
+    space::group(ui);
     changed
 }
 

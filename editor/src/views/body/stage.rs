@@ -54,9 +54,11 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &BodyDef) -
         let clips = clips_of(&project.as_ref()?.files, &mut views.gltfs, row);
         clips.into_iter().find(|clip| clip.name == name)
     };
+    let rounds = editor.views.toggles.rounds;
     let view = editor.views.body.views.view_mut(key);
+    let rounds = view.plays_in_rounds().then_some(rounds);
     let length = playing.as_ref().map(|clip| clip.length.millis());
-    cues::advance(ui, &mut view.scrub, length);
+    cues::advance(ui, &mut view.scrub, length, rounds);
     let playhead = view.scrub.playhead;
     let marks = row.marks.get(&name).cloned().unwrap_or_default();
     let crossed = length.map_or_else(Vec::new, |length| {

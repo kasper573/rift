@@ -11,7 +11,7 @@ use ui::egui::{self, Id, Ui};
 use ui::face::TextRole;
 use ui::glyph::Mark;
 use ui::main_menu::{MenuEntry, MenuSection};
-use ui::{chip, controls, ends, ink, input, link};
+use ui::{chip, controls, ends, ink, input, link, space};
 
 use super::source::{ListAction, ListRows, new_label, pictured, said_in_place};
 use super::{
@@ -111,16 +111,16 @@ fn scene(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
         }
         ui.add(egui::Label::new(TextRole::Section.job(&name, ink::RUBRIC)).truncate());
     });
-    ui.add_space(4.0);
+    space::group(ui);
     area::left(editor, ui, bundle);
 }
 
 fn list(editor: &mut Editor, ui: &mut Ui) {
     let list = open_list(editor);
     let entered = filter_row(editor, ui, list);
-    ui.add_space(2.0);
+    space::group(ui);
     buttons_row(editor, ui, list);
-    ui.add_space(4.0);
+    space::group(ui);
     let shown = rows_of(editor, ui, list, entered);
     act_on(editor, ui, list, shown);
 }

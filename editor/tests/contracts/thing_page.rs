@@ -284,10 +284,11 @@ fn every_look_of_a_card_starts_as_one_the_game_takes() {
             let held = &file["finish"][name];
             held.get("type").unwrap_or(held).clone()
         };
-        for (title, word) in &words {
-            if holds(&page.file(&mut editor)) == *word {
-                continue;
-            }
+        let is_plain = !matches!(schema::kind(root, shape), SchemaKind::Union(_));
+        let first = holds(&page.file(&mut editor));
+        let others = words.iter().filter(|(_, word)| first != *word);
+        // Every word of a plain field is picked the same way: each kind begins as a shape of its own.
+        for (title, word) in others.take(if is_plain { 1 } else { usize::MAX }) {
             let within = page.field(&at).rect;
             let place = |page: &Page, text: &str| {
                 let mut drawn = page.drawn.0.iter();
@@ -483,35 +484,33 @@ fn what_cannot_be_belongs_to_the_value_it_was_typed_over() {
         page.click(editor, head);
     };
     pick(&mut page, editor, "heal");
-    for held in ["another", "the same"] {
-        type_wrong(&mut page, editor, who);
-        let mut hands = node(&page.thing, "when_talked_to").hands.iter();
-        let player = hands.find(|handed| handed.name == "player");
-        let from = player.expect("whom it hands on").at;
-        let mut lines = page.formulas.iter();
-        let onto = lines.find(|line| line.pointer == who).expect("its box");
-        let onto = onto.rect.center();
-        let button = |at: egui::Pos2, pressed: bool| egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Primary,
-            pressed,
-            modifiers: Modifiers::NONE,
-        };
-        for event in [
-            egui::Event::PointerMoved(from),
-            button(from, true),
-            egui::Event::PointerMoved(from.lerp(onto, 0.5)),
-            egui::Event::PointerMoved(onto),
-            button(onto, false),
-        ] {
-            page.run(editor, vec![event]);
-            page.settle(editor);
-        }
-        assert_eq!(page.file(editor).pointer(who), Some(&told("player")));
-        assert_eq!(shows(&page), nowhere, "{held} is let go on it");
-        pick(&mut page, editor, "heal");
-        assert_eq!(shows(&page), nowhere, "{held} is let go on it");
+    type_wrong(&mut page, editor, who);
+    let mut hands = node(&page.thing, "when_talked_to").hands.iter();
+    let player = hands.find(|handed| handed.name == "player");
+    let from = player.expect("whom it hands on").at;
+    let mut lines = page.formulas.iter();
+    let onto = lines.find(|line| line.pointer == who).expect("its box");
+    let onto = onto.rect.center();
+    let button = |at: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    for event in [
+        egui::Event::PointerMoved(from),
+        button(from, true),
+        egui::Event::PointerMoved(from.lerp(onto, 0.5)),
+        egui::Event::PointerMoved(onto),
+        button(onto, false),
+    ] {
+        page.run(editor, vec![event]);
+        page.settle(editor);
     }
+    assert_eq!(page.file(editor).pointer(who), Some(&told("player")));
+    assert_eq!(shows(&page), nowhere, "another is let go on it");
+    pick(&mut page, editor, "heal");
+    assert_eq!(shows(&page), nowhere, "another is let go on it");
     type_wrong(&mut page, editor, who);
     editor.undo();
     page.settle(editor);

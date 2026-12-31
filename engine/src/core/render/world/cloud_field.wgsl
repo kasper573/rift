@@ -2,6 +2,11 @@
 // `FIELD` is where the shader holds how the field is told, by the names it is read by here, and
 // `cloud_picture` and `cloud_sampler` the field's noises.
 
+// How far along the ground the field is carried after whoever looks at it, so a sky can show it
+// farther off than it lies: things that far move the less as the eye does. Its cover stays, as
+// that is told of the ground under it.
+var<private> cloud_follows: vec2<f32> = vec2<f32>(0.0);
+
 // The field of cloud at a point of the world: how cloudy the sky is there, 0 clear to 1 thick, in
 // x, and how far inside the cloud's edge the point lies in y, in the noise's own measure that
 // the field is drawn from, negative outside it. The field lies at the clouds' height
@@ -54,7 +59,7 @@ fn cover_at(at: vec2<f32>) -> vec2<f32> {
 // lie among each other, and moved by the broad noise's swell, so they gather in banks with clear
 // sky between; the water is read twice.
 fn cloud_read(point: vec3<f32>, channel: i32) -> f32 {
-    let at = point.xz / FIELD.cloud_tile;
+    let at = (point.xz - cloud_follows) / FIELD.cloud_tile;
     let first = field_read(at, 0, channel);
     let second = field_read(at, 1, channel);
     if channel != 0 {

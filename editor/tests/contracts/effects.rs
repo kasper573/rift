@@ -162,3 +162,30 @@ fn a_mistake_in_a_shader_stays_as_it_is_typed_and_the_game_keeps_the_last_that_c
     page.settle(&mut editor);
     assert!(code(&mut editor).contains("// a note"), "it compiles again");
 }
+
+#[test]
+fn an_effect_that_does_not_loop_is_played_once_and_again_when_asked() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = arc().edit("effect", "arc", |arc| arc["lasts"] = json!(0.5));
+    let mut editor = support::open(game, &scratch);
+    let mut page = TallPage::of(
+        &mut editor,
+        EditorPage::for_row("effect", &path("effect", "arc")),
+    );
+    let frames = |page: &mut TallPage, editor: &mut Editor| {
+        for _ in 0..50 {
+            page.run(editor, Vec::new());
+        }
+    };
+    frames(&mut page, &mut editor);
+    assert!(
+        page.drawn.rect("Stop").is_some(),
+        "it loops: {:?}",
+        page.drawn
+    );
+    page.click_on(&mut editor, "Loop");
+    frames(&mut page, &mut editor);
+    assert!(page.drawn.rect("Play").is_some(), "over: {:?}", page.drawn);
+    page.click_on(&mut editor, "Play");
+    assert!(page.drawn.rect("Stop").is_some(), "again: {:?}", page.drawn);
+}

@@ -70,12 +70,19 @@ fn a_thing_named_in_a_text_is_picked_by_its_name_and_followed_wherever_it_goes()
         .npc("wrestler", 8.0, json!({ "name": "Wrestler" }))
         .item("coal", json!({ "category": "material", "name": "Coal" }))
         .item("bone", json!({ "category": "material", "flavour": names }))
+        .item(
+            "shell",
+            json!({ "category": "material", "flavour": "From <ref>start.area/Stillquay</ref>." }),
+        )
         .prop("plank", json!([]))
         .edit_scene(support::AREA, |scene| {
             let titled = json!({ "title": "<ref>coal.item.json</ref> pit" });
             *scene = json!([{
                 "type": "thing", "prop": path("prop", "plank"), "use": titled,
                 "at": { "x": 6.0, "y": 6.0 },
+            }, {
+                "type": "place", "name": "Stillquay", "shows_name": "dot",
+                "outlines": [testkit::box_border([1.0, 1.0, 2.0, 2.0])],
             }]);
         });
     let scratch = tempfile::tempdir().expect("scratch");
@@ -99,6 +106,11 @@ fn a_thing_named_in_a_text_is_picked_by_its_name_and_followed_wherever_it_goes()
         flavoured,
         "nor does it matter to a text what a thing it names lacks"
     );
+    support::settled(&mut editor);
+    let snapshot = support::shown(&mut editor, &support::area());
+    scene_tree::rename(&mut editor, &snapshot, "/1", "Pearlmere");
+    support::settled(&mut editor);
+    assert_eq!(read(&mut editor, "shell"), "From Pearlmere.");
 }
 
 #[test]
@@ -128,27 +140,4 @@ fn a_name_that_names_another_thing_goes_on_doing_so_in_its_box_and_in_a_copy() {
         "<ref>wren.npc.json</ref>'s Old Rod 2"
     );
     assert_eq!(editor.name_of(&copy), "Wren's Old Rod 2");
-}
-
-#[test]
-fn a_place_renamed_is_named_so_in_every_text() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game()
-        .edit_scene("start", |scene| {
-            *scene = json!([{
-                "type": "place", "name": "Stillquay", "shows_name": "dot",
-                "outlines": [testkit::box_border([1.0, 1.0, 2.0, 2.0])],
-            }]);
-        })
-        .item(
-            "bone",
-            json!({ "category": "material", "flavour": "From <ref>start.area/Stillquay</ref>." }),
-        );
-    let mut editor = support::open(game, &scratch);
-    let snapshot = support::shown(&mut editor, &support::area());
-
-    scene_tree::rename(&mut editor, &snapshot, "/0", "Pearlmere");
-    support::settled(&mut editor);
-
-    assert_eq!(read(&mut editor, "bone"), "From Pearlmere.");
 }

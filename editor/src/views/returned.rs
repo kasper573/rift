@@ -10,7 +10,7 @@ use engine::systems::actor::skeleton::ClipName;
 use ui::egui::{self, Rect, Response, Ui};
 use ui::glyph::{self, Mark};
 use ui::menu::SteadyPopup;
-use ui::{controls, face, field, menu, panel, theme};
+use ui::{controls, face, field, menu, panel, space, theme};
 
 use crate::app::Editor;
 use crate::forms::PageHeading;
@@ -212,7 +212,7 @@ pub(crate) fn card(
         title: title.to_owned(),
         rect: shown.response.rect,
     });
-    ui.add_space(8.0);
+    space::group(ui);
     shown.response.rect
 }
 
@@ -226,7 +226,7 @@ fn nobody_knows(editor: &mut Editor, ui: &mut Ui, model: &str) {
         let why = "The game folder is new on this computer, so there is no earlier copy here to \
                    compare it with.";
         ui.add(egui::Label::new(why).wrap());
-        ui.add_space(4.0);
+        space::group(ui);
         ui.horizontal_wrapped(|ui| {
             let choose = controls::marked_primary(ui, Mark::FolderOpen, "Choose the old file…");
             let take = controls::marked(ui, Mark::Check, "Take it as it is");
@@ -255,7 +255,7 @@ fn refused(editor: &mut Editor, ui: &mut Ui, model: &str, reason: &str) {
     let rect = card(editor, ui, title, |editor, ui| {
         panel::subtitled(ui, title, &title_of_file(model));
         ui.add(egui::Label::new(reason).wrap());
-        ui.add_space(4.0);
+        space::group(ui);
         let back = controls::marked_primary(ui, Mark::Undo, "Put back the last good one");
         if back.clicked() {
             done = returning::put_back(editor, model);
@@ -334,7 +334,7 @@ fn what_changed(editor: &mut Editor, ui: &mut Ui, model: &str, whose: Option<&Bo
             });
         }
         if let Some(unchanged) = &unchanged {
-            ui.add_space(2.0);
+            space::group(ui);
             ui.label(face::small_faint(format!("Unchanged: {unchanged}.")));
         }
     });
@@ -373,7 +373,7 @@ fn change_line(ui: &mut Ui, line: &ChangeLine) -> (Option<ChosenPart>, Rect) {
             chosen = picked.then(|| (line.part.clone(), answer));
         });
     });
-    ui.add_space(4.0);
+    space::group(ui);
     (chosen, choices)
 }
 

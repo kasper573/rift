@@ -14,7 +14,9 @@ use crate::app::Editor;
 use crate::row_form::preview::starting_body;
 use crate::shown;
 use crate::stage::{self, PosedVfx};
+use crate::views::area::viewport::EffectRound;
 use crate::views::not_shown;
+use crate::views::rounds::{Round, RoundTakes};
 
 const WIDTH: f32 = 320.0;
 
@@ -27,6 +29,7 @@ struct Playing {
     effect: String,
     /// When it began, which tells one press of a button from the next.
     since: f64,
+    round: Round,
     /// Where the button was drawn this pass.
     at: Option<Rect>,
 }
@@ -41,6 +44,7 @@ impl PlayedBeside {
                 button: id,
                 effect: effect.to_owned(),
                 since: ui.input(|input| input.time),
+                round: Round::default(),
                 at: None,
             });
         } else if button.clicked() {
@@ -65,7 +69,7 @@ impl PlayedBeside {
             .open_bool(&mut open)
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
             .width(WIDTH)
-            .show(|ui| play(editor, ui, &playing));
+            .show(|ui| play(editor, ui, &mut playing));
         if let Some(shown) = shown {
             shown::cover(ctx, shown.response.rect);
         }
@@ -75,7 +79,7 @@ impl PlayedBeside {
     }
 }
 
-fn play(editor: &mut Editor, ui: &mut Ui, playing: &Playing) {
+fn play(editor: &mut Editor, ui: &mut Ui, playing: &mut Playing) {
     ui.set_width(WIDTH);
     ui.label(theme::strong(editor.name_of(&playing.effect)));
     let found = editor.loaded().and_then(|content| {
@@ -94,15 +98,27 @@ fn play(editor: &mut Editor, ui: &mut Ui, playing: &Playing) {
     };
     let model = content.by_path::<BodyDef>(&starting_body(&content));
     let (mut posed, played, _) = on.pose(&content, model, Default::default());
-    let now = ui.input(|input| input.time);
+    let takes = RoundTakes {
+        lasts: def.lasts,
+        ends: def.ends(),
+    };
+    let dt = Seconds(ui.input(|input| input.stable_dt));
+    playing
+        .round
+        .advance(editor.views.toggles.rounds, takes, dt);
     posed.vfx = Some(PosedVfx {
         effect,
         preview: VfxPreview::default(),
         on: played,
         inside: def.on_actors_inside,
         params: VfxParams::default(),
-        at: Seconds((now - playing.since) as f32),
+        at: playing.round.age,
+        round: playing.round.apart().map(|number| EffectRound {
+            number,
+            ends: takes.ends,
+        }),
     });
     let stage = format!("played beside/{}", playing.effect);
     stage::show_seen_from(editor, ui, &stage, posed, on.camera());
+    ui.horizontal(|ui| editor.views.toggles.rounds.options(ui));
 }

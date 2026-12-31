@@ -8,7 +8,7 @@ use engine::systems::actor::body::{BodyDef, BodyPaint, ChosenByPlayers};
 use engine::systems::actor::skeleton::TintName;
 use ui::egui::{self, Color32, Sense, Ui, Vec2};
 use ui::list_row::{self, ListRow, RowAct};
-use ui::{controls, face};
+use ui::{controls, face, space};
 
 use super::page::{standing, told, with_page};
 use super::pieces::{edited, named};
@@ -121,7 +121,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef) 
     if let Some(name) = named(ui, "Paint", taken) {
         add_paint(editor, key, &name);
     }
-    ui.add_space(8.0);
+    space::group(ui);
 }
 
 /// How many of the paints of the body at `key` are those of the body it is based on, which lie

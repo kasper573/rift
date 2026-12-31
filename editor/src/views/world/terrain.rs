@@ -12,7 +12,7 @@ use ui::egui::{self, Id, Ui};
 use ui::field::{self, Choice, FieldRow, FieldState};
 use ui::fold::FoldCard;
 use ui::glyph::{self, Mark};
-use ui::{controls, face, theme, words};
+use ui::{controls, face, space, theme, words};
 
 use super::field_of;
 use super::words::{BLADE, name_of};
@@ -484,7 +484,7 @@ impl LayerList<'_> {
                 changed = edited;
                 changed |= adder.show(ui, cx, &lacks, (layer, &path));
                 if self.kind == LayerKind::Litter {
-                    ui.add_space(4.0);
+                    space::group(ui);
                     ui.horizontal_wrapped(|ui| {
                         let stands = typed.as_ref().is_some_and(|typed| typed.blade.is_none());
                         let moved = ui
@@ -501,7 +501,7 @@ impl LayerList<'_> {
         if let Some(done) = marked.or(asked) {
             *act = Some(done);
         }
-        ui.add_space(4.0);
+        space::group(ui);
         if shown.turned {
             cx.turn_card(&path, open);
         }

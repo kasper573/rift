@@ -13,14 +13,15 @@ use ui::egui::{Color32, Stroke as EStroke, Ui, Vec2};
 use ui::words;
 
 use super::brush::{Asked, HeldStroke, PlayedOn, SculptMode, StrokeKind};
-use super::camera::{self, OrbitCamera};
+use super::camera::{CameraFreedom, CameraRoom, OrbitCamera};
 use super::draw::{self, CardInHand, Gesture, Refused};
+use super::gizmo::{LARGEST_SCALE, SMALLEST_SCALE, StageTool};
 use super::kinds::{Armed, Kind};
 use super::liquid::Flood;
 use super::menu::{context_menu_at, show_menu};
+use super::scene_tree::SceneAction;
 use super::select::{
-    copy_selection, delete_selection, duplicate_selection, move_selection, select_input,
-    selected_nodes,
+    copy_selection, delete_selection, duplicate_selection, select_input, selected_nodes,
 };
 use super::viewport::Ghost;
 use super::{AreaDrag, AreaFrame, AreaSnapshot, GoingStep, carried, lay, nodes, pins, shapes};
@@ -30,10 +31,6 @@ use crate::keymap::EditorKey;
 use crate::names::owner_called;
 use crate::project::history::StepVersion;
 
-/// Metres a second the arrow keys pan at, scaled by how far the camera stands back.
-const PAN_PER_SECOND: f32 = 0.6;
-
-/// How far one press of the turn key turns what is laid next, or what is selected.
 const TURN_STEP: Degrees = Degrees(15.0);
 
 pub fn input(
@@ -63,23 +60,11 @@ fn act(
         return;
     }
     if let Some(pick) = editor.pick.clone() {
-        pick_place(
-            editor,
-            painter,
-            frame,
-            &pick,
-            EditorKey::Unsnapped.held_among(modifiers),
-        );
+        pick_place(editor, painter, frame, &pick, frame.unsnapped);
         return;
     }
     if editor.views.area.view(view_key).picks_back_to {
-        pick_back_to(
-            editor,
-            painter,
-            view_key,
-            frame,
-            EditorKey::Unsnapped.held_among(modifiers),
-        );
+        pick_back_to(editor, painter, view_key, frame, frame.unsnapped);
         return;
     }
     if let Some(ground) = frame.pointer_ground
@@ -89,7 +74,15 @@ fn act(
         return;
     }
     if response.secondary_clicked() && !editor.views.area.view(view_key).paints() {
-        context_menu_at(editor, view_key, frame);
+        if EditorKey::ListUnderPointer.held_among(modifiers) {
+            super::under::open(editor, view_key, frame);
+        } else {
+            context_menu_at(editor, view_key, frame);
+        }
+    }
+    if response.clicked() && EditorKey::ArmUnderPointer.held_among(modifiers) {
+        arm_under_pointer(editor, view_key, frame);
+        return;
     }
     if editor.views.area.view(view_key).draws() {
         draw::input(editor, ui, view_key, frame);
@@ -98,6 +91,7 @@ fn act(
         select_input(editor, ui, view_key, frame, modifiers);
     }
     show_menu(ui, editor, view_key, frame);
+    super::under::show(ui, editor, view_key, frame);
 }
 
 /// A card dragged from the catalogue, or a file from a list, and let go of over the stage: what
@@ -144,14 +138,18 @@ pub(crate) fn navigate(
     frame: &AreaFrame,
 ) -> bool {
     let farthest = OrbitCamera::framing_distance(frame.canvas.area().size.bounds());
-    let view = editor.views.area.view_mut(view_key);
-    camera::navigate(
-        ui,
-        frame.response,
-        &mut view.camera,
-        frame.canvas.screen.height(),
+    let views = &mut editor.views;
+    let camera = &mut views.area.view_mut(view_key).camera;
+    let room = CameraRoom {
+        area: frame.canvas.area(),
+        height: frame.canvas.screen.height(),
         farthest,
-    )
+        freedom: CameraFreedom::OverGround,
+    };
+    if frame.keys {
+        views.camera.slide_by_keys(ui, camera);
+    }
+    views.camera.navigate(ui, frame.response, camera, room)
 }
 
 #[derive(Default)]
@@ -184,7 +182,7 @@ fn turn_scrolled(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFrame
     let due = (turn_of.scrolled / notch).round() as i32 - turn_of.steps;
     turn_of.steps += due;
     for _ in 0..due.abs() {
-        turn(editor, view_key, frame, due < 0);
+        turn_card(editor, view_key, due < 0);
     }
 }
 
@@ -222,7 +220,7 @@ pub(super) fn flood_ghost(
         ghost.cancel();
         return;
     };
-    let held = ui.input(draw::Held::of);
+    let held = draw::Held::over(frame);
     let at = crate::views::snap(at, held.unsnapped);
     if held.take_away {
         ghost.dried = Some(at);
@@ -290,10 +288,20 @@ pub(super) fn brush_input(
         }
         return;
     };
-    let take_away = ui.input(|i| EditorKey::ToggleSelection.held(i));
+    let (take_away, smooths) = ui.input(|i| {
+        (
+            EditorKey::ToggleSelection.held(i),
+            EditorKey::Smooth.held(i),
+        )
+    });
     let seconds = ui.input(|i| i.stable_dt).min(0.1);
     let view = editor.views.area.view_mut(view_key);
-    let Some(what) = stroke_kind(kind, take_away, view.shape, view.paint_mask) else {
+    let Some(what) = stroke_kind(
+        kind,
+        take_away,
+        shape_of(view.shape, smooths),
+        view.paint_mask,
+    ) else {
         return;
     };
     if ui.input(|i| i.pointer.primary_down())
@@ -485,6 +493,10 @@ pub(super) fn take_back_laid(editor: &mut Editor) {
 
 /// What a stroke of `kind` lays: the card that shapes does what `shape` says, and with Ctrl it
 /// lowers whichever that is; a terrain paints, and with Ctrl takes paint off.
+fn shape_of(shape: SculptMode, smooths: bool) -> SculptMode {
+    if smooths { SculptMode::Smooth } else { shape }
+}
+
 fn stroke_kind(
     kind: &Kind,
     take_away: bool,
@@ -665,8 +677,10 @@ pub(super) fn ring_said(
             (ui::theme::DANGER, holder)
         }
         Kind::Shape => {
-            let lowers = take_away || view.shape == SculptMode::Lower;
-            let does = match view.shape {
+            let smooths = (frame.response.ctx).input(|i| EditorKey::Smooth.held(i));
+            let shape = shape_of(view.shape, smooths);
+            let lowers = take_away || shape == SculptMode::Lower;
+            let does = match shape {
                 _ if lowers => "Lowers",
                 SculptMode::Raise => "Raises",
                 SculptMode::Level => "Levels to where the stroke begins",
@@ -674,7 +688,7 @@ pub(super) fn ring_said(
                 SculptMode::Lower => "Lowers",
             };
             let stops = (view.brush.stops_at)
-                .filter(|_| view.shape == SculptMode::Raise || lowers)
+                .filter(|_| shape == SculptMode::Raise || lowers)
                 .map_or_else(String::new, |stop| {
                     format!(" to {} m", crate::forms::metres(stop.0))
                 });
@@ -764,15 +778,30 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
     if up || pressed(EditorKey::StoreyDown) {
         storey(editor, view_key, frame, up);
     }
-    if pressed(EditorKey::ArmUnderPointer) {
-        arm_under_pointer(editor, view_key, frame);
+    let larger = pressed(EditorKey::LargerBrush);
+    if larger || pressed(EditorKey::SmallerBrush) {
+        let view = editor.views.area.view_mut(view_key);
+        if larger {
+            view.brush.grow();
+        } else {
+            view.brush.shrink();
+        }
     }
     if pressed(EditorKey::FrameSelection) {
         frame_selection(editor, view_key, frame);
     }
-    let clockwise = pressed(EditorKey::TurnClockwise);
-    if clockwise || pressed(EditorKey::TurnCounter) {
-        turn(editor, view_key, frame, clockwise);
+    if editor.views.area.view(view_key).draws() {
+        let clockwise = pressed(EditorKey::TurnClockwise);
+        if clockwise || pressed(EditorKey::TurnCounter) {
+            turn_card(editor, view_key, clockwise);
+        }
+    } else if pressed(EditorKey::ScaleTool) {
+        editor.views.area.view_mut(view_key).tool = StageTool::Scale;
+    }
+    for tool in [StageTool::Select, StageTool::Move, StageTool::Turn] {
+        if pressed(tool.key()) {
+            editor.views.area.view_mut(view_key).take_tool(tool);
+        }
     }
     if pressed(EditorKey::Cancel) {
         let view = editor.views.area.view_mut(view_key);
@@ -801,7 +830,6 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
         return;
     }
     if editor.views.area.view(view_key).draws() {
-        pan_keys(editor, view_key, &input);
         return;
     }
     if pressed(EditorKey::Confirm)
@@ -852,10 +880,18 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
     if pressed(EditorKey::Group) && !editor.selection.parts.is_empty() {
         super::panel::group_selected(editor, view_key, frame);
     }
-    if editor.selection.parts.is_empty() {
-        pan_keys(editor, view_key, &input);
-    } else if let Some([x, y]) = EditorKey::Move.arrow(&input) {
-        move_selection(editor, frame, f64::from(x) * 0.5, f64::from(y) * 0.5);
+    if !editor.selection.parts.is_empty() {
+        let selected = || frame.selected_in_order(editor);
+        let does = if pressed(EditorKey::Ungroup) {
+            Some(SceneAction::Ungroup(selected()))
+        } else if pressed(EditorKey::Hide) {
+            Some(SceneAction::Hide(selected()))
+        } else {
+            None
+        };
+        if let Some(does) = does {
+            super::panel::act(editor, view_key, frame, does);
+        }
     }
     if pressed(EditorKey::ContextMenu) {
         let at = frame.pointer.unwrap_or(frame.canvas.screen.center());
@@ -888,7 +924,6 @@ pub(super) fn delete(
     });
 }
 
-/// Less or more: the amount of the card in hand, a brush's ring among them, else of what is
 /// selected: a thing's size, a building's storeys, how many live, a floor's height, how thick a
 /// scatter lies.
 fn amount(editor: &mut Editor, view_key: &str, frame: &AreaFrame, more: bool) {
@@ -898,11 +933,7 @@ fn amount(editor: &mut Editor, view_key: &str, frame: &AreaFrame, more: bool) {
             return;
         };
         if kind.strokes() {
-            if more {
-                view.brush.grow();
-            } else {
-                view.brush.shrink();
-            }
+            view.brush.strengthen(more);
         } else if let Some(amount) =
             (view.drawing.set).amount_of(&kind, &frame.content, &frame.reader)
         {
@@ -957,7 +988,7 @@ fn change_filed(editor: &mut Editor, frame: &super::AreaSnapshot, selected: &[St
             match scene.module_mut(node)? {
                 AreaModule::Thing(thing) => {
                     let scale = ((f64::from(thing.scale) + 0.1 * step) * 10.0).round() / 10.0;
-                    thing.scale = scale.clamp(0.1, 10.0) as f32;
+                    thing.scale = scale.clamp(SMALLEST_SCALE, LARGEST_SCALE) as f32;
                     changed = true;
                 }
                 AreaModule::Life(life) => {
@@ -1054,17 +1085,6 @@ pub(super) fn frame_selection(editor: &mut Editor, view_key: &str, frame: &AreaF
     view.camera.frame(bounds.inflate(1.0, 1.0));
 }
 
-/// The arrow keys pan the camera.
-fn pan_keys(editor: &mut Editor, view_key: &str, input: &egui::InputState) {
-    let Some([x, y]) = EditorKey::Move.arrow(input) else {
-        return;
-    };
-    let view = editor.views.area.view_mut(view_key);
-    let step = view.camera.distance.0 * f64::from(PAN_PER_SECOND * input.stable_dt.min(0.1)) * 8.0;
-    view.camera
-        .pan(bevy::math::DVec2::new(f64::from(x), -f64::from(y)) * step);
-}
-
 /// The highest storey anything of the scene stands on.
 pub(super) fn top_storey(frame: &super::AreaSnapshot) -> Storey {
     top_storey_of(frame)
@@ -1153,40 +1173,10 @@ pub(super) fn pick_up_at(
     }
 }
 
-/// Turns what is laid next by a step while a card is held, else the selection: things, copies
-/// and whoever stands at a spot by the step, anything else a quarter.
-fn turn(editor: &mut Editor, view_key: &str, frame: &AreaFrame, clockwise: bool) {
-    let by = move |turn: Degrees| {
-        let step = if clockwise { TURN_STEP.0 } else { -TURN_STEP.0 };
-        Degrees((turn.0 + step).rem_euclid(360.0))
-    };
-    let view = editor.views.area.view_mut(view_key);
-    if view.draws() {
-        view.drawing.set.turn = by(view.drawing.set.turn);
-        return;
-    }
-    frame.once_selected(editor, move |editor, frame| {
-        let turned = selected_nodes(editor, frame);
-        let Some(turned) = frame
-            .filed(editor, &turned)
-            .filter(|turned| !turned.is_empty())
-        else {
-            return;
-        };
-        let (reader, names) = (frame.reader.clone(), frame.names.clone());
-        nodes::change_scene(editor, &frame.bundle, |scene| {
-            for node in &turned {
-                match scene.module_mut(node)? {
-                    AreaModule::Thing(thing) => thing.turn = by(thing.turn),
-                    AreaModule::Group(copy) => copy.turn = by(copy.turn),
-                    AreaModule::Life(life) if life.at.is_some() => life.facing = by(life.facing),
-                    module => shapes::turn(module, clockwise),
-                }
-            }
-            let what = shapes::nodes_label(scene, &turned, reader.as_ref(), names.as_ref())?;
-            Some(format!("{what} turned"))
-        });
-    });
+fn turn_card(editor: &mut Editor, view_key: &str, clockwise: bool) {
+    let step = if clockwise { TURN_STEP.0 } else { -TURN_STEP.0 };
+    let turn = &mut editor.views.area.view_mut(view_key).drawing.set.turn;
+    *turn = Degrees((turn.0 + step).rem_euclid(360.0));
 }
 
 /// What a brush is told over the ground at `at` where something holds it with groundwork of its own,

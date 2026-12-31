@@ -27,6 +27,8 @@ pub const RADIUS: f32 = 4.0;
 /// How large the mark of a button is, and the gap between it and the button's words.
 const BUTTON_MARK: f32 = 13.0;
 const MARK_GAP: f32 = 7.0;
+/// What stands either side of a mark that is all a button has, which makes the button square.
+const ALONE_PADDING: f32 = (CONTROL_HEIGHT - BUTTON_MARK) / 2.0;
 /// The colour of what holds the keyboard's focus.
 pub const FOCUS: Color32 = ink::GOLD;
 pub const SLOT: f32 = 38.0;
@@ -145,7 +147,7 @@ pub(crate) fn button_words(ui: &Ui, words: &str) -> f32 {
     let laid = ui
         .painter()
         .layout_no_wrap(words.to_owned(), font, ink::INK);
-    laid.size().x + MARK_GAP
+    laid.size().x + MARK_GAP + 2.0 * (BUTTON_PADDING.x - ALONE_PADDING)
 }
 
 /// A button that is `mark` alone, as tall and wide as every control, called `label` by a screen
@@ -1360,11 +1362,16 @@ fn keyed_button_look(
     }
     job.wrap.max_width = f32::INFINITY;
     let galley = ui.painter().layout_job(job);
-    let alone = galley.is_empty();
+    let alone = galley.text().is_empty();
     let mark_room = match marked {
         Marked::Not => 0.0,
         Marked::Before(_) | Marked::After(_) if alone => BUTTON_MARK,
         Marked::Before(_) | Marked::After(_) => BUTTON_MARK + MARK_GAP,
+    };
+    let padding = if alone {
+        ALONE_PADDING
+    } else {
+        BUTTON_PADDING.x
     };
     let enabled = ui.is_enabled() && !matches!(look, Look::Waiting);
     let cap_ink = if enabled { ink::INK2 } else { ink::INK3 };
@@ -1372,7 +1379,7 @@ fn keyed_button_look(
     let cap_size = cap.as_ref().map(LaidCap::size);
     let cap_room = cap_size.map_or(0.0, |size| size.x + KEYED_GAP);
     let size = Vec2::new(
-        galley.size().x + mark_room + cap_room + BUTTON_PADDING.x * 2.0,
+        galley.size().x + mark_room + cap_room + padding * 2.0,
         CONTROL_HEIGHT,
     );
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());

@@ -20,6 +20,7 @@ use crate::scene_graph;
 use crate::tabs::{EditorPage, page_in_front};
 use crate::views::area::problems;
 use crate::views::spreadsheet;
+use crate::visited::Visit;
 
 /// A place in a file of the game: a pointer into its JSON, empty for the file as a whole.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -131,6 +132,44 @@ impl ComesInSight {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct PageScroll {
+    stands: f32,
+    goal: Option<f32>,
+    /// For how many frames the goal has been out of reach: a page is as long as what it has drawn so
+    /// far.
+    short: u32,
+}
+
+const LAID_OUT_WITHIN: u32 = 10;
+
+impl PageScroll {
+    pub fn stands(&self) -> f32 {
+        self.goal.unwrap_or(self.stands)
+    }
+
+    pub fn to(&mut self, goal: f32) {
+        *self = PageScroll {
+            goal: Some(goal),
+            ..PageScroll::default()
+        };
+    }
+
+    pub fn goal(&self) -> Option<f32> {
+        self.goal
+    }
+
+    pub fn drawn(&mut self, ui: &Ui, at: f32) {
+        self.stands = at;
+        self.short += 1;
+        let reached = |goal: f32| (goal - at).abs() < 1.0;
+        self.goal = (self.goal).filter(|goal| !reached(*goal) && self.short < LAID_OUT_WITHIN);
+        if self.goal.is_some() {
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
 impl PageLanding {
     pub(crate) fn at(&mut self, place: PagePlace) {
         *self = PageLanding {
@@ -143,6 +182,10 @@ impl PageLanding {
     pub(crate) fn in_sight(&mut self, place: PagePlace) {
         self.at(place);
         self.only_out_of_sight = true;
+    }
+
+    pub(crate) fn stand_as_left(&mut self) {
+        self.arrived = true;
     }
 
     /// Whether the page has come to the place it was opened at.
@@ -272,9 +315,23 @@ impl Editor {
         let Some(page) = page_of(place) else {
             return;
         };
+        let visit = if !apart && self.tabs.in_front() == Some(&page) {
+            self.note_where_it_stands();
+            Visit::Anew
+        } else {
+            Visit::InPlaceOfTheLast
+        };
         self.follow(LinkPress { apart }, |editor| {
             editor.open_page(page.clone());
         });
+        self.visit(Some(place.clone()), visit);
+        self.unfold_page_to(place);
+    }
+
+    pub(crate) fn unfold_page_to(&mut self, place: &PagePlace) {
+        let Some(page) = page_of(place) else {
+            return;
+        };
         self.form.landing.at(place.clone());
         let thing = content_holding(&place.file).unwrap_or(&place.file);
         let node = scene_graph::node_pointer(&place.pointer);

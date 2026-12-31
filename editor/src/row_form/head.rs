@@ -8,7 +8,7 @@ use engine::systems::actor::body::BodyDef;
 use engine::systems::registry;
 use ui::egui::{self, Align, Label, Layout, Rect, Sense, Ui, Vec2};
 use ui::glyph::{self, Mark};
-use ui::{chip, controls, ends, face, link, menu, theme, words};
+use ui::{chip, controls, ends, face, link, menu, space, theme, words};
 
 use super::usages;
 use crate::app::Editor;
@@ -25,7 +25,7 @@ use crate::views::area::{catalogue, kinds};
 use crate::views::body::files;
 use crate::views::returned::{self, ThingModel};
 use crate::views::world;
-use crate::{lists, naming, schema, try_this};
+use crate::{forms, lists, naming, schema, try_this};
 
 const PICTURE: f32 = 58.0;
 const NEEDS: f32 = 18.0;
@@ -69,14 +69,17 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
             if named {
                 naming::beneath(editor, ui);
             }
-            ui.horizontal_wrapped(|ui| {
-                based_on(editor, ui, table, key);
-                used_by(editor, ui, key);
-                world::areas::make_own_button(editor, ui, table, key);
-                based_on_this(editor, ui, table, key);
-                try_this::why_not(editor, ui, key);
-                put_in_the_world(editor, ui, table, key);
+            let adds_at = forms::beside_adder(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    based_on(editor, ui, table, key);
+                    used_by(editor, ui, key);
+                    world::areas::make_own_button(editor, ui, table, key);
+                    based_on_this(editor, ui, table, key);
+                    try_this::why_not(editor, ui, key);
+                    put_in_the_world(editor, ui, table, key);
+                });
             });
+            editor.form.adds_at = Some(adds_at);
         });
     });
     has_problems(editor, ui, key);
@@ -88,7 +91,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         thing.name = name;
         thing.inherits = inherits;
     });
-    ui.add_space(6.0);
+    space::group(ui);
 }
 
 /// Says that the thing at `key` has problems, where it has: each stands where it is, and all of them
@@ -135,17 +138,20 @@ fn head_of_default(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
                 ui.label(face::TextRole::Band.widget_text("Default", theme::MUTED));
             });
             let use_it = if things == 1 { "uses it" } else { "use it" };
-            ui.label(face::small_faint(format!(
-                "{} {use_it}",
-                words::thousands(things)
-            )));
+            let adds_at = forms::beside_adder(ui, |ui| {
+                ui.label(face::small_faint(format!(
+                    "{} {use_it}",
+                    words::thousands(things)
+                )));
+            });
+            editor.form.adds_at = Some(adds_at);
         });
     });
     shown::thing(ui.ctx(), |thing| {
         thing.name = title;
         thing.starts = Some(things);
     });
-    ui.add_space(6.0);
+    space::group(ui);
 }
 
 fn picture(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {

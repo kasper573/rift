@@ -18,6 +18,7 @@ use crate::keymap::EditorKey;
 use crate::shown::{self, ShownPreview, ShownRun};
 use crate::views::area::camera::OrbitCamera;
 use crate::views::not_shown;
+use crate::views::rounds::{Round, RoundTakes};
 use crate::views::stage::{self as view_stage, StageLight, StageState};
 
 /// How many spells a run shows from the chosen one on.
@@ -32,8 +33,7 @@ const SEEN_PITCH: Degrees = Degrees(12.0);
 #[derive(Clone)]
 struct RunView {
     hour: f32,
-    /// When it began to play, in the interface's time, while it plays.
-    began: Option<f64>,
+    playing: Option<Round>,
     /// How far into the run it stands, in the run's own seconds.
     playhead: f32,
     seed: u64,
@@ -45,7 +45,7 @@ impl RunView {
         ctx.data(|data| data.get_temp(RunView::id(key)))
             .unwrap_or_else(|| RunView {
                 hour: HourOfDay::NOON.0,
-                began: None,
+                playing: None,
                 playhead: 0.0,
                 seed: Rng::random_seed(),
                 run: None,
@@ -175,22 +175,27 @@ fn stage_and_run(editor: &mut Editor, ui: &mut Ui, key: &str) {
     if stale {
         view.run = Some(Arc::new(SpellRun::of(weather, chosen, view.seed)));
         view.playhead = 0.0;
-        view.began = view.began.map(|_| ui.input(|input| input.time));
+        view.playing = view.playing.map(|_| Round::default());
     }
-    if ui.input_mut(|input| EditorKey::PlayPreview.consume(input)) {
-        turn(&mut view, ui, weather, chosen);
-    }
+    let rounds = editor.views.toggles.rounds;
     let lasts = view.run.as_ref().map_or(0.0, |run| run.lasts);
-    if let Some(began) = view.began {
-        let played = (ui.input(|input| input.time) - began) as f32 * SPEED;
-        view.playhead = played.rem_euclid(lasts.max(1.0));
+    let takes = RoundTakes::just(Seconds(lasts / SPEED));
+    if let Some(round) = &mut view.playing {
+        let dt = Seconds(ui.input(|input| input.stable_dt));
+        round.advance(rounds, takes, dt);
+        view.playhead = round.within(takes.lasts).0 * SPEED;
         ui.ctx().request_repaint();
+    }
+    let over = view.playing;
+    let over = over.is_some_and(|round| round.is_held_at_its_end(rounds, takes));
+    if ui.input_mut(|input| EditorKey::PlayPreview.consume(input)) {
+        turn(&mut view, over, weather, chosen);
     }
     let spell = &weather.spells[chosen];
     ui.label(face::small_faint(&spell.name));
     let lit = StageLight {
         hour: Some(HourOfDay(view.hour)),
-        weather: Some(match (&view.run, view.began) {
+        weather: Some(match (&view.run, view.playing) {
             (Some(run), Some(_)) => run.weather_at(view.playhead),
             _ => weather.held(chosen),
         }),
@@ -199,15 +204,16 @@ fn stage_and_run(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let stage = stand(editor, ui, key, id, lit);
     let mut button = egui::Rect::NOTHING;
     ui.horizontal(|ui| {
-        let word = match view.began {
-            Some(_) => "Stop",
-            None => "Play",
+        let word = match view.playing {
+            Some(_) if !over => "Stop",
+            _ => "Play",
         };
         let play = controls::keyed(ui, word, Some(&EditorKey::PlayPreview.cap()), true);
         button = play.rect;
         if play.clicked() {
-            turn(&mut view, ui, weather, chosen);
+            turn(&mut view, over, weather, chosen);
         }
+        editor.views.toggles.rounds.options(ui);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             super::hour_of_day(ui, &mut view.hour);
         });
@@ -227,7 +233,7 @@ fn stage_and_run(editor: &mut Editor, ui: &mut Ui, key: &str) {
                 pieces: Vec::new(),
                 run: Some(ShownRun {
                     said: spell.name.clone(),
-                    running: view.began.is_some(),
+                    running: view.playing.is_some() && !over,
                     button,
                     way: None,
                 }),
@@ -237,15 +243,14 @@ fn stage_and_run(editor: &mut Editor, ui: &mut Ui, key: &str) {
     view.keep(ui.ctx(), key);
 }
 
-/// Starts a new run playing, or stops the one that plays where it stands.
-fn turn(view: &mut RunView, ui: &Ui, weather: &WeatherDef, chosen: usize) {
-    if view.began.take().is_some() {
+fn turn(view: &mut RunView, over: bool, weather: &WeatherDef, chosen: usize) {
+    if view.playing.take().is_some() && !over {
         return;
     }
     view.seed = Rng::random_seed();
     view.run = Some(Arc::new(SpellRun::of(weather, chosen, view.seed)));
     view.playhead = 0.0;
-    view.began = Some(ui.input(|input| input.time));
+    view.playing = Some(Round::default());
 }
 
 /// The run on its strip: which spell holds when, how hard it rains under each, and when lightning
@@ -292,9 +297,8 @@ fn timeline(ui: &mut Ui, key: &str, weather: &WeatherDef, run: &SpellRun, view: 
     .show(ui);
     if let Some(seek) = drawn.seek {
         view.playhead = seek;
-        if view.began.is_some() {
-            let now = ui.input(|input| input.time);
-            view.began = Some(now - f64::from(seek / SPEED));
+        if let Some(round) = &mut view.playing {
+            round.begin(Seconds(seek / SPEED));
         }
     }
     if drawn.stepped != 0 {

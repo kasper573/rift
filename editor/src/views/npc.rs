@@ -10,7 +10,7 @@ use serde_json::Value;
 use ui::egui::{Sense, Ui};
 use ui::glyph::Mark;
 use ui::input::InputField;
-use ui::{controls, face, link, sheet};
+use ui::{controls, face, link, sheet, space};
 
 use super::sound::SpokenLine;
 use super::{letters, look};
@@ -131,5 +131,5 @@ fn spoken(editor: &mut Editor, ui: &mut Ui, key: &str, voice: Option<&Voice>) {
             editor.open_page(EditorPage::Letters { folder })
         });
     }
-    ui.add_space(12.0);
+    space::group(ui);
 }

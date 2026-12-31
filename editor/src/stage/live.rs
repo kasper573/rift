@@ -1,16 +1,15 @@
 //! A server world run inside the editor, for the previews that need the game's own mechanics: a
-//! status put on an actor, held a moment and taken off, a skill aimed and used, each over and over
-//! with the scene it needs set up around it. It steps at the server's tick rate in real time; the
+//! status put on an actor, held a moment and taken off, a skill aimed and used, each with the scene
+//! it needs set up around it. It steps at the server's tick rate in real time; the
 //! stage draws what it holds as the game's client would.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use bevy::prelude::*;
 use engine::core::audio::playback::SfxId;
-use engine::core::content::{Content, GameText, NameForms};
+use engine::core::content::{Content, GameText, NameForms, fields_file};
 use engine::core::math::{Offset, Pos};
-use engine::core::script::Expr;
-use engine::core::script::condition;
+use engine::core::script::{Expr, LoweredOwners, Node, condition};
 use engine::core::time::{UnixMillis, UtcHour, WallClock};
 use engine::core::units::{MeterPos, Meters, Seconds, StoreyPos};
 use engine::core::vfx::VfxInstance;
@@ -29,7 +28,7 @@ use engine::systems::item::{Inventory, ItemDef, ItemId, ItemKind, ItemStack};
 use engine::systems::launch::{ServerDay, ServerWeather};
 use engine::systems::movement::Position;
 use engine::systems::notification::NotificationSent;
-use engine::systems::npc::{self, Npc, NpcDef, NpcSkill};
+use engine::systems::npc::{self, Npc, NpcDef, NpcSkill, Pack};
 use engine::systems::player::snapshot::{
     CharacterSnapshot, JoinAs, JoinOrigin, SavedLook, SnapshotSkill,
 };
@@ -42,23 +41,26 @@ use engine::systems::skill::aim;
 use engine::systems::skill::using::{self, SkillAim};
 use engine::systems::skill::{self, Affects, Rank, SkillDef, SkillId, Targeting};
 use engine::systems::stat::{self, StatKind, Stats, Vital};
-use engine::systems::status::{self, StatusEffectId, Statuses};
+use engine::systems::status::{self, RemoveStatus, StatusEffectDef, StatusEffectId, Statuses};
 use engine::systems::{GameSettings, TICK_HZ, from_client, server_app, start_server};
 
 use super::Scenario;
+use crate::views::rounds::Rounds;
 
 const SEED: u64 = 0x57a6e;
 const TICKS_PER_FRAME_AT_MOST: u32 = 6;
-const REST_BETWEEN_USES: Seconds = Seconds(1.0);
 const AIMED_FOR: Seconds = Seconds(1.2);
 const STATUS_HELD_FOR: Seconds = Seconds(4.0);
-const REST_BETWEEN_STATUSES: Seconds = Seconds(1.5);
 pub(crate) const TARGET_REACH: f64 = 2.0;
 const AREA_REACH: f64 = 3.0;
 const CROWD: u32 = 3;
 const CLEAR_OF_USER: f64 = 1.3;
+/// How much of a skill's range it is shown used at: short of all of it, so nobody steps closer first.
+const OF_RANGE: f64 = 0.9;
 const STURDY: f32 = 1_000_000.0;
 const STATUS_POWER: f32 = 1.0;
+/// How much of their health everyone in a scene is short of: a heal shows only on someone hurt.
+const HURT: f32 = 0.5;
 /// How much of the ground round those in a scene its picture shows.
 const ROOM_ROUND: Meters = Meters(1.2);
 /// How far over a head its name and the numbers that rise from it reach.
@@ -74,8 +76,6 @@ pub struct LiveWorld {
     phase: Phase,
     /// Why the game refuses what the scene does, in its words.
     pub refused: Option<String>,
-    /// Raised once the scene no longer holds (a target fell), so it is built again.
-    pub stale: bool,
     /// The scene as it was set up.
     pub framed: Framed,
 }
@@ -254,14 +254,15 @@ enum Setup {
 }
 
 enum Phase {
-    Resting {
-        until: UnixMillis,
-    },
+    Beginning,
     Aiming {
         until: UnixMillis,
         marks: Vec<Entity>,
     },
     Playing {
+        since: UnixMillis,
+    },
+    Over {
         since: UnixMillis,
     },
 }
@@ -336,11 +337,8 @@ impl LiveWorld {
                 onlooker,
                 ..WorldMirror::default()
             },
-            phase: Phase::Resting {
-                until: now.after(REST_BETWEEN_USES),
-            },
+            phase: Phase::Beginning,
             refused: None,
-            stale: false,
             framed: Framed {
                 middle: spawn.at,
                 lift: Meters(0.0),
@@ -353,11 +351,36 @@ impl LiveWorld {
 
     /// Whether it plays `scenario` as the game stood at `generation`.
     pub fn plays(&self, scenario: &Scenario, generation: u64) -> bool {
-        !self.stale && self.generation == generation && self.scenario == *scenario
+        self.generation == generation && self.scenario == *scenario
+    }
+
+    /// Goes on to `now` with its round, or with the next of the `rounds` in a world of its own: what a
+    /// use leaves behind, such as where everyone stands by then, would have the next one shown wrong.
+    pub fn play(
+        &mut self,
+        content: &Content,
+        rounds: Rounds,
+        now: UnixMillis,
+    ) -> Result<(), String> {
+        if self.begins_again(rounds, now) {
+            *self = LiveWorld::build(content, &self.scenario, (self.generation, now))?;
+        }
+        self.step(now);
+        Ok(())
+    }
+
+    /// A use the game refuses would only be refused again.
+    fn begins_again(&self, rounds: Rounds, now: UnixMillis) -> bool {
+        match self.phase {
+            Phase::Over { since } if self.refused.is_none() => {
+                rounds.begins_again(now.since(since))
+            }
+            _ => false,
+        }
     }
 
     /// Runs the world up to `now`, a tick at a time, and the scenario with it.
-    pub fn step(&mut self, now: UnixMillis) {
+    fn step(&mut self, now: UnixMillis) {
         let period = Seconds(TICK_HZ.period().as_secs_f32());
         let behind = now.since(self.clock.now);
         let most = period * TICKS_PER_FRAME_AT_MOST as f32;
@@ -407,43 +430,48 @@ impl LiveWorld {
         framed.unwrap_or(self.framed)
     }
 
-    /// Goes on with what the scene does over and over, a tick on.
     fn play_on(&mut self) {
         let now = self.clock.now;
         match &self.setup {
             &Setup::Status { bearer, effect } => match &self.phase {
-                Phase::Resting { until } if now >= *until => {
-                    stat::refill(&mut self.world, bearer, Vital::Health);
+                Phase::Beginning => {
                     let lasts = Some(STATUS_HELD_FOR);
                     status::apply(&mut self.world, bearer, effect, STATUS_POWER, lasts);
                     self.phase = Phase::Playing { since: now };
                 }
-                Phase::Playing { .. } if !status::has(&self.world, bearer, effect) => {
-                    self.phase = Phase::Resting {
-                        until: now.after(REST_BETWEEN_STATUSES),
-                    };
+                Phase::Playing { since } if !status::has(&self.world, bearer, effect) => {
+                    let since = *since;
+                    if !still_plays(&mut self.world, bearer, (since, now)) {
+                        self.phase = Phase::Over { since: now };
+                    }
                 }
                 _ => {}
             },
             Setup::Skill {
                 user,
                 skill,
-                targets,
                 aim,
+                targets,
             } => {
                 let (user, skill, aim) = (*user, *skill, *aim);
                 let content = self.world.resource::<Content>().clone();
                 if skill.is_passive(&content) {
                     return;
                 }
-                let fell = |target: &Entity| stat::is_dead(&self.world, *target);
-                if targets.iter().any(fell) {
-                    self.stale = true;
-                    return;
-                }
                 match &mut self.phase {
-                    Phase::Resting { until } if now >= *until => {
+                    Phase::Beginning => {
                         ready(&mut self.world, &content, user, skill);
+                        for who in targets.iter().copied().chain([user]) {
+                            stat::refill(&mut self.world, who, Vital::Health);
+                            let lost = stat::most(&self.world, who, Vital::Health) * HURT;
+                            stat::drain(&mut self.world, who, Vital::Health, lost);
+                        }
+                        let lasts = Some(Seconds(AIMED_FOR.0 + STATUS_HELD_FOR.0));
+                        for effect in removed_by(&content, skill) {
+                            for who in bearers_of(targets, user) {
+                                status::apply(&mut self.world, who, effect, STATUS_POWER, lasts);
+                            }
+                        }
                         let marks = mark_aim(&mut self.world, user, skill, aim, now);
                         let aimed = if marks.is_empty() {
                             now
@@ -467,27 +495,47 @@ impl LiveWorld {
                     Phase::Playing { since } => {
                         let since = *since;
                         if !still_plays(&mut self.world, user, (since, now)) {
-                            self.phase = Phase::Resting {
-                                until: now.after(REST_BETWEEN_USES),
-                            };
+                            self.phase = Phase::Over { since: now };
                         }
                     }
-                    Phase::Resting { .. } | Phase::Aiming { .. } => {}
+                    Phase::Aiming { .. } | Phase::Over { .. } => {}
                 }
             }
         }
     }
 }
 
-/// Has `user` able to use `skill` again: with what a use takes, and cooled down.
 fn ready(world: &mut World, content: &Content, user: Entity, skill: SkillId) {
-    stat::refill(world, user, Vital::Health);
     stat::refill(world, user, Vital::Mana);
     if let Some(mut inventory) = world.get_mut::<Inventory>(user) {
         let _ = inventory.exchange(content, &[], &skill.get(content).uses_up);
     }
     if let Some(mut cooldowns) = world.get_mut::<skill::Cooldowns>(user) {
         cooldowns.0.remove(&skill);
+    }
+}
+
+/// A status of each sort `skill` takes off, which there is nothing to see of on one who bears none.
+fn removed_by(content: &Content, skill: SkillId) -> BTreeSet<StatusEffectId> {
+    let file = fields_file(skill.path(content));
+    let nodes = content.built::<LoweredOwners>().nodes().into_iter();
+    let own = nodes.filter(|node| node.site.is_some_and(|site| site.file == file));
+    let removed = own.filter_map(|lowered| match lowered.node {
+        Node::Effect(effect) => effect.downcast_ref::<RemoveStatus>(),
+        _ => None,
+    });
+    let one_of = |removed: &RemoveStatus| {
+        let mut all = content.ids::<StatusEffectDef>();
+        all.find(|effect| removed.statuses.passes(content, *effect))
+    };
+    removed.filter_map(one_of).collect()
+}
+
+fn bearers_of(targets: &[Entity], user: Entity) -> Vec<Entity> {
+    if targets.is_empty() {
+        vec![user]
+    } else {
+        targets.to_vec()
     }
 }
 
@@ -516,7 +564,7 @@ fn mark_aim(
 fn still_plays(world: &mut World, user: Entity, (since, now): (UnixMillis, UnixMillis)) -> bool {
     let content = world.resource::<Content>().clone();
     let lasts = |instance: &VfxInstance| {
-        let run = instance.vfx.get(&content).lasts;
+        let run = instance.vfx.get(&content).ends();
         (instance.until).unwrap_or_else(|| instance.started.after(run))
     };
     let shows = (world.query::<&VfxInstance>())
@@ -612,6 +660,13 @@ pub(crate) enum SkillUserLevel {
     Last,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SkillUsedFrom {
+    /// The same few steps whatever the skill, which its numbers are worked out for.
+    NearBy,
+    ItsRange,
+}
+
 /// Who uses a skill over and over, on whom, and the client whose eyes it is seen by.
 struct UseScene {
     user: Entity,
@@ -630,7 +685,8 @@ fn use_scene(
     spawn: Place,
 ) -> Result<UseScene, String> {
     if taught_by(content, skill).is_some() || granted_by(content, skill).is_some() {
-        let scene = skill_scene(world, content, skill, spawn, SkillUserLevel::Last)?;
+        let shown = (SkillUserLevel::Last, SkillUsedFrom::ItsRange);
+        let scene = skill_scene(world, content, skill, spawn, shown)?;
         return Ok(UseScene {
             user: scene.user.actor,
             targets: scene.targets,
@@ -641,32 +697,39 @@ fn use_scene(
     }
     let npcs = content.table::<NpcDef>();
     let has = |npc: &NpcDef| npc.skills.iter().any(|known| known.skill == skill);
-    let (look, name) = match npcs.rows().find(|npc| has(npc)) {
-        Some(npc) => (npc.look.clone(), npc.name.clone()),
+    let unhurt = [StatKind::MaxHealth, StatKind::Health].map(|kind| (kind, STURDY));
+    let mut user = match npcs.rows().find(|npc| has(npc)) {
+        Some(npc) => NpcDef {
+            look: npc.look.clone(),
+            size: npc.size,
+            stats: npc.stats.clone(),
+            held: npc.held.clone(),
+            ..sturdy(npc.name.clone())
+        },
         None => {
             let player = &content.built::<GameSettings>().player;
             let class = player.first_class().get(content);
-            (class.look.clone(), class.name.clone())
+            NpcDef {
+                look: class.look.clone(),
+                stats: Stats(player.stats.0.clone()),
+                ..sturdy(class.name.clone())
+            }
         }
     };
-    let knows = vec![NpcSkill {
+    user.stats.0.extend(unhurt);
+    user.skills = vec![NpcSkill {
         skill,
         rank: Rank::FIRST,
         when: None,
     }];
-    let user = NpcDef {
-        look,
-        skills: knows,
-        ..sturdy(name)
-    };
-    // What a creature knows is told of the row it is of, and this one is of none of the game's.
-    let (content, def) = content.with_row(USER, user);
-    let content = &content;
-    world.insert_resource(content.clone());
-    let user = npc::spawn_actor(world, def.get(content), spawn.at, spawn.area);
     let pack = npc::next_pack(world);
-    world.entity_mut(user).insert((Npc { def }, pack));
+    let user = spawn_made(world, (USER, user), spawn.at, (spawn.area, pack));
+    let content = &world.resource::<Content>().clone();
     let used = skill.get(content);
+    if !used.uses_up.is_empty() {
+        let bag = Inventory::sized(used.uses_up.len() as u32);
+        world.entity_mut(user).insert(bag);
+    }
     if !used.wielding.is_empty() {
         let body = world.get::<Appearance>(user).map(|look| look.body);
         let model = body.and_then(|body| ActorModel::loaded(content, body));
@@ -682,13 +745,12 @@ fn use_scene(
     let foe = CharacterSnapshot::of_def(content, "Foe", &settings.player);
     let mut client = None;
     let mut next = 1;
-    let (targets, aim) = set_targets(world, content, skill, spawn, |world, affects, at| {
+    let away = range(world, user, skill);
+    let (targets, aim) = set_targets(world, skill, (spawn, away), |world, affects, at| {
         if affects == Affects::Ally {
             let body = world.get::<Appearance>(user);
             let body = body.map(|look| look.body).ok_or("the user has no body")?;
-            let ally = spawn_sturdy(world, content, body, at, spawn.area);
-            world.entity_mut(ally).insert(pack);
-            return Ok(ally);
+            return Ok(spawn_sturdy(world, body, at, (spawn.area, pack)));
         }
         let joined = join(world, foe.clone(), Place { at, ..spawn }, ClientId(next))?;
         next += 1;
@@ -698,7 +760,9 @@ fn use_scene(
     let (client, onlooker) = match client {
         Some(client) => (client, None),
         None => {
-            let aside = spawn.at + Offset::new(-OUT_OF_SIGHT.0, -OUT_OF_SIGHT.0);
+            // Midway along the scene, so that all of it is within the sight of whoever looks on.
+            let along = away.map_or(0.0, |away| away.0 / 2.0);
+            let aside = spawn.at + Offset::new(along, -OUT_OF_SIGHT.0);
             let at = Place { at: aside, ..spawn };
             let joined = join(world, foe, at, ClientId(next))?;
             (joined.conn, Some(joined.actor))
@@ -728,22 +792,27 @@ const USER: &str = "/practice/user.npc";
 const OUT_OF_SIGHT: Meters = Meters(14.0);
 
 /// The scene a skill needs to be used: a character who can use it, as far along as `level` says,
-/// with whatever it targets standing before them.
+/// with whatever it targets standing before them, as far off as `from` says.
 pub(crate) fn skill_scene(
     world: &mut World,
     content: &Content,
     skill: SkillId,
     spawn: Place,
-    level: SkillUserLevel,
+    (level, from): (SkillUserLevel, SkillUsedFrom),
 ) -> Result<SkillScene, String> {
     let user = join_user(world, content, skill, spawn, level)?;
     let settings = content.built::<GameSettings>();
     let friend = CharacterSnapshot::of_def(content, "Friend", &settings.player);
     let mut next = 2;
-    let (targets, aim) = set_targets(world, content, skill, spawn, |world, affects, at| {
+    let away = match from {
+        SkillUsedFrom::NearBy => None,
+        SkillUsedFrom::ItsRange => range(world, user.actor, skill),
+    };
+    let (targets, aim) = set_targets(world, skill, (spawn, away), |world, affects, at| {
         if affects == Affects::Enemy {
             let body = enemy_body(content, spawn.area);
-            return Ok(spawn_sturdy(world, content, body, at, spawn.area));
+            let pack = npc::next_pack(world);
+            return Ok(spawn_sturdy(world, body, at, (spawn.area, pack)));
         }
         let at = Place { at, ..spawn };
         let joined = join(world, friend.clone(), at, ClientId(next))?;
@@ -858,19 +927,29 @@ fn knows(content: &Content, character: &CharacterSnapshot, skill: SkillId) -> bo
     learned || worn.any(|item| skill::grants_of(content, *item).contains(&skill))
 }
 
+fn range(world: &World, user: Entity, skill: SkillId) -> Option<Meters> {
+    let rank = skill::rank_of(world, user, skill).max(Rank::FIRST);
+    let reach = skill::range_of(world, user, skill, rank)?;
+    Some(Meters((reach.0 * OF_RANGE).max(CLEAR_OF_USER)))
+}
+
 /// Stands someone for `skill` to be used on, each by `stand` as whom it affects, and where it is
-/// aimed.
+/// aimed: `away` from the user at `spawn`, or a few steps where that isn't told.
 fn set_targets(
     world: &mut World,
-    content: &Content,
     skill: SkillId,
-    spawn: Place,
+    (spawn, away): (Place, Option<Meters>),
     mut stand: impl FnMut(&mut World, Affects, Pos<Meters>) -> Result<Entity, String>,
 ) -> Result<(Vec<Entity>, SkillAim), String> {
+    let content = &world.resource::<Content>().clone();
     let waits = world.resource::<NoFrames>().clone();
     let walk = area::load(content, spawn.area).whole(waits.off()).walk();
     let free = |at: Pos<Meters>| walk.nearest(at).unwrap_or(at);
-    let beside = Pos::new(spawn.at.x + TARGET_REACH, spawn.at.y);
+    let off = |few_steps: f64| {
+        let away = away.map_or(few_steps, |away| away.0);
+        Pos::new(spawn.at.x + away, spawn.at.y)
+    };
+    let beside = off(TARGET_REACH);
     let targeting = skill.targeting(content);
     Ok(match targeting {
         Targeting::User => (Vec::new(), SkillAim::None),
@@ -886,7 +965,7 @@ fn set_targets(
             let shape = skill
                 .shape_at(content, Rank::FIRST)
                 .ok_or("its area has no shape at its first rank")?;
-            let point = Pos::new(spawn.at.x + AREA_REACH, spawn.at.y);
+            let point = off(AREA_REACH);
             let footprint = targeting.place(shape, spawn.at, point);
             let spots: Vec<Pos<Meters>> = (footprint.spread(CROWD * 2).into_iter())
                 .filter(|spot| spot.distance(spawn.at).0 >= CLEAR_OF_USER)
@@ -901,19 +980,34 @@ fn set_targets(
     })
 }
 
-/// An actor of a body that no use brings down, so the scene stands through every repeat.
-fn spawn_sturdy(
-    world: &mut World,
-    content: &Content,
-    body: BodyId,
-    at: Pos<Meters>,
-    area: AreaId,
-) -> Entity {
+/// A creature of a body that no use brings down, so the scene stands through every repeat.
+fn spawn_sturdy(world: &mut World, body: BodyId, at: Pos<Meters>, among: (AreaId, Pack)) -> Entity {
+    let content = world.resource::<Content>();
+    let path = format!("/practice/{}.npc", body.path(content).replace('.', "_"));
     let def = NpcDef {
         look: LookDef::of(body),
         ..sturdy(body.name(content).into())
     };
-    npc::spawn_actor(world, &def, at, area)
+    spawn_made(world, (&path, def), at, among)
+}
+
+/// A creature made for a scene. What the game asks of a creature, whom an area holds among it, it
+/// asks of those that are of a row, and this one is of none of the game's.
+fn spawn_made(
+    world: &mut World,
+    (path, def): (&str, NpcDef),
+    at: Pos<Meters>,
+    (area, pack): (AreaId, Pack),
+) -> Entity {
+    let content = world.resource::<Content>().clone();
+    let (content, def) = match content.by_path::<NpcDef>(path) {
+        Some(made) => (content, made),
+        None => content.with_row(path, def),
+    };
+    world.insert_resource(content.clone());
+    let actor = npc::spawn_actor(world, def.get(&content), at, area);
+    world.entity_mut(actor).insert((Npc { def }, pack));
+    actor
 }
 
 /// A creature called `name` that no use brings down and does nothing of its own accord.

@@ -69,12 +69,27 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
         if lays_itself_out(&page) {
             body(editor, ui, &page);
         } else {
-            panel::scrolled_to_edges(ui, |ui| body(editor, ui, &page));
+            scrolled(editor, ui, &page);
         }
     });
     if page.takes_keys() {
         keys(editor, ui, &page);
     }
+}
+
+fn scrolled(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
+    // As wide with the bar as without, or a page that outgrows the room only without it has it come
+    // and go for ever.
+    let room = ui.available_width() - ui.spacing().scroll.allocated_width();
+    let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
+    if let Some(goal) = editor.form.scroll.goal() {
+        area = area.vertical_scroll_offset(goal);
+    }
+    let shown = area.show(ui, |ui| {
+        ui.set_max_width(room);
+        body(editor, ui, page);
+    });
+    editor.form.scroll.drawn(ui, shown.state.offset.y);
 }
 
 /// Acts on the thing of the page by the keys nothing else took.

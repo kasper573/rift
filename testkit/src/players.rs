@@ -5,17 +5,19 @@ use bevy_ecs::prelude::*;
 use bevy_replication::FromClient;
 use engine::core::content::Content;
 use engine::core::math::Pos;
-use engine::core::time::WallClock;
+use engine::core::time::{UnixMillis, WallClock};
 use engine::core::units::{Meters, Storey};
 use engine::systems::account::{AccountId, AccountIdentity};
 use engine::systems::area::CharacterPlaceIndex;
 use engine::systems::area::transition::{self, Crossing, Traveler};
 use engine::systems::area::{self, AreaDef};
+use engine::systems::item::{Inventory, ItemStack};
+use engine::systems::mail::InboxView;
 use engine::systems::memory::{self, MemoryDef};
 use engine::systems::npc::{self, Pack};
 use engine::systems::player::characters::{CharacterId, SavedAs};
 use engine::systems::player::roster::ServerRoster;
-use engine::systems::player::snapshot::{CharacterSnapshot, JoinAs, JoinOrigin};
+use engine::systems::player::snapshot::{CharacterSnapshot, JoinAs, JoinOrigin, SavedCharacter};
 use engine::systems::player::{
     self, AreaDrawn, ClientId, JoinRequest, Players, SpawnPolicy, SpawnRules,
 };
@@ -125,6 +127,19 @@ impl Sim {
         }
     }
 
+    pub fn fill_bag(&mut self, character: Entity, stacks: &[ItemStack]) {
+        let mut bag = self.world.get_mut::<Inventory>(character).expect("a bag");
+        bag.slots.fill(None);
+        for (slot, stack) in bag.slots.iter_mut().zip(stacks) {
+            *slot = Some(*stack);
+        }
+    }
+
+    pub fn inbox(&self, character: Entity) -> InboxView {
+        let inbox = self.world.get::<InboxView>(character);
+        inbox.cloned().unwrap_or_default()
+    }
+
     /// Which saved character `character` is.
     pub fn saved_as(&self, character: Entity) -> CharacterId {
         self.world
@@ -229,6 +244,18 @@ impl Sim {
         self.send(conn, AreaDrawn);
         player::arrival_holds(&mut self.world);
         self.player(client)
+    }
+}
+
+pub fn saved(account: &str, character: CharacterSnapshot) -> SavedCharacter {
+    let SavedAs { id, place } = saved_as();
+    SavedCharacter {
+        id,
+        place,
+        account: AccountId(account.to_owned()),
+        saved_at: UnixMillis(1_000_000_000),
+        character,
+        told: Vec::new(),
     }
 }
 

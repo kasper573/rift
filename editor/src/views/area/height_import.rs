@@ -16,7 +16,7 @@ use engine::systems::player;
 use ui::egui::{self, Align, Color32, Layout, TextureHandle, TextureOptions, Ui, Vec2};
 use ui::glyph::Mark;
 use ui::input::NumberField;
-use ui::{controls, form, ink, sheet, theme};
+use ui::{controls, form, ink, sheet, space, theme};
 
 use super::camera::{AreaCanvas, OrbitCamera};
 use super::heights::{
@@ -438,7 +438,7 @@ fn fields(ui: &mut Ui, import: &mut HeightImport, area: &AreaDef) -> bool {
             choose = controls::marked(ui, Mark::Folder, "Choose…").clicked();
         });
     });
-    ui.add_space(6.0);
+    space::group(ui);
     let picture = match picture {
         Ok(picture) => picture,
         Err(refusal) => {
@@ -494,7 +494,6 @@ fn fields(ui: &mut Ui, import: &mut HeightImport, area: &AreaDef) -> bool {
     if let Some(review) = import.preview.as_ref().map(|preview| &preview.review)
         && (review.things > 0 || review.over_water)
     {
-        ui.add_space(8.0);
         sheet::section(ui, "What stands there");
         match review.things {
             0 => {}
@@ -516,7 +515,7 @@ fn fields(ui: &mut Ui, import: &mut HeightImport, area: &AreaDef) -> bool {
         }
     }
     if let Some(refused) = &import.refused {
-        ui.add_space(6.0);
+        space::group(ui);
         ui.colored_label(theme::DANGER, refused);
     }
     choose
@@ -583,7 +582,7 @@ pub(super) fn input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &Ar
     let canvas = &frame.canvas;
     let stood = AreaCanvas::new(canvas.screen, canvas.camera, grabbed.area.clone());
     if let Some(at) = level_under(&stood, pointer, grabbed.height) {
-        let unsnapped = ui.input(|input| EditorKey::Unsnapped.held(input));
+        let unsnapped = frame.unsnapped;
         let corner = crate::views::snap(at + grabbed.offset, unsnapped);
         import.settings.at = kept_on(frame.size(), ground.size, corner);
     }

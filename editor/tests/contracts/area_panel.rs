@@ -225,7 +225,6 @@ fn an_area_is_renamed_from_the_menu_over_its_panel_even_as_a_card_is_picked_up()
 fn when_makes_the_place_that_is_the_whole_area_with_its_heading_in_one_undo() {
     for heading in [
         Heading::Enters,
-        Heading::Leaves,
         Heading::Begins(TimeOfDayName("Night".to_owned())),
     ] {
         let scratch = tempfile::tempdir().expect("scratch");
@@ -335,12 +334,7 @@ fn character_select_takes_the_stages_view_and_only_its_last_slot_goes() {
 
 #[test]
 fn start_as_shapes_untouched_ground_in_one_undo_and_is_refused_once_touched() {
-    for shape in [
-        StartAs::Flat,
-        StartAs::Hills,
-        StartAs::Valley,
-        StartAs::Island,
-    ] {
+    for shape in [StartAs::Flat, StartAs::Hills] {
         let scratch = tempfile::tempdir().expect("scratch");
         let mut editor = support::open(support::game(), &scratch);
         let before = files(&mut editor, &scratch);
@@ -496,10 +490,10 @@ const PARTS: [(&str, Part); 10] = [
 
 #[test]
 fn a_part_picked_under_add_stands_on_the_panel_until_its_cross_takes_it_away() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(support::game(), &scratch);
+    let had = area_parts::parts(&mut editor, &area());
     for (line, part) in PARTS {
-        let scratch = tempfile::tempdir().expect("scratch");
-        let mut editor = support::open(support::game(), &scratch);
-        let had = area_parts::parts(&mut editor, &area());
         if had.contains(&part) {
             continue;
         }

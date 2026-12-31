@@ -127,7 +127,7 @@ pub(crate) fn corner_button(
         .layout(from_right);
     let mut there = ui.new_child(there);
     let key = EditorKey::AddPart;
-    let button = controls::keyed(&mut there, "+ Add", Some(&key.cap()), true);
+    let button = controls::keyed(&mut there, ADD, Some(&key.cap()), true);
     let free = there.is_enabled() && there.memory(|memory| memory.top_modal_layer().is_none());
     if free && there.input_mut(|input| key.consume(input)) {
         egui::Popup::toggle_id(there.ctx(), adder_id(&there, path));
@@ -137,6 +137,19 @@ pub(crate) fn corner_button(
 }
 
 const CORNER: f32 = 200.0;
+const ADD: &str = "+ Add";
+
+pub(crate) fn beside_adder(ui: &mut Ui, said: impl FnOnce(&mut Ui)) -> egui::Pos2 {
+    let room = ui.available_rect_before_wrap();
+    let button = controls::keyed_width(ui, ADD, Some(&EditorKey::AddPart.cap()));
+    let right = room.right() - button - ui.spacing().item_spacing.x;
+    let left = room.with_max_x(right.max(room.left()));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
+        ui.set_min_height(controls::CONTROL_HEIGHT);
+        said(ui);
+    });
+    room.right_top()
+}
 
 /// The list of what can be added to what stands at `path`, by the `ui` that opens it.
 pub(crate) fn adder_id(ui: &Ui, path: &str) -> egui::Id {

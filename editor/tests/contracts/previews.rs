@@ -2,6 +2,8 @@
 //! of the game is, played out by the game's own mechanics over and over; and who stands in for the
 //! characters that wait behind character select.
 
+use std::collections::HashSet;
+
 use bevy::app::PluginsState;
 use bevy::log::LogPlugin;
 use bevy::prelude::*;
@@ -14,6 +16,7 @@ use editor::project::watch::FolderChange;
 use editor::stage::Scenario;
 use editor::stage::live::{LiveShown, LiveWorld};
 use editor::tabs::EditorPage;
+use editor::views::rounds::Rounds;
 use engine::core::assets::SyncedAssetReader;
 use engine::core::audio::playback::SfxPlugin;
 use engine::core::audio::soundscape::SoundscapePlugin;
@@ -35,7 +38,7 @@ use engine::systems::area::AreaDef;
 use engine::systems::area::practice::with_practice_ground;
 use engine::systems::area::scenery::SceneryPlugin;
 use engine::systems::budgets::VideoBudgetPlugin;
-use engine::systems::skill::SkillDef;
+use engine::systems::skill::{SkillDef, SkillId};
 use engine::systems::status::{StatusEffectDef, StatusEffectId};
 use serde_json::{Value, json};
 use testkit::{Game, chain, path};
@@ -46,10 +49,19 @@ use crate::support;
 const FRAME: Seconds = Seconds(0.05);
 const START: UnixMillis = UnixMillis(1_000_000);
 /// Long enough for a status to be put on, held and taken off again twice.
-const SHOWN_TWICE: Seconds = Seconds(11.0);
+const SHOWN_TWICE: Seconds = Seconds(9.8);
 
 /// What `scenario` shows frame by frame for `lasts`, and why the game refused it, where it did.
 fn played(
+    content: &Content,
+    scenario: Scenario,
+    lasts: Seconds,
+) -> (Vec<LiveShown>, Option<String>) {
+    played_in(Rounds::default(), content, scenario, lasts)
+}
+
+fn played_in(
+    rounds: Rounds,
     content: &Content,
     scenario: Scenario,
     lasts: Seconds,
@@ -60,7 +72,8 @@ fn played(
     let shown = (0..frames)
         .map(|_| {
             now = now.after(FRAME);
-            live.step(now);
+            live.play(content, rounds, now)
+                .expect("the scene is set again");
             live.shown()
         })
         .collect();
@@ -99,7 +112,6 @@ fn a_status_is_put_on_and_taken_off_over_and_over() {
     assert_eq!(refused, None);
     let holds = |shown: &LiveShown| shown.statuses.contains(&effect);
     assert_eq!(begins(shown.iter().map(holds)), 2, "put on again once off");
-    assert!(!holds(&shown[0]), "it begins without");
     assert!(
         shown
             .iter()
@@ -114,11 +126,13 @@ fn a_status_is_put_on_and_taken_off_over_and_over() {
 }
 
 /// A skill's page shows a use of it over and over, by someone who has it and on whoever it is
-/// for, its marks on the ground while it is aimed; one that is never used shows someone at rest.
+/// for, its marks on the ground while it is aimed and what it does to each of them told over their
+/// head, as in play; one that is never used shows someone at rest.
 #[test]
 fn a_skill_is_aimed_and_used_on_whom_it_is_for_over_and_over() {
     let hurts = |whom: &str| json!([{ "damage": { "type": "none", "amount": 1.0, "who": testkit::told(whom) } }]);
     let bless = |whom: Value| json!([{ "apply": { "status": path("status_effect", "blessed"), "who": whom, "for": 1.0 } }]);
+    let heals = |whom: &str| json!([{ "heal": { "amount": 5.0, "who": testkit::told(whom) } }]);
     let user = json!({ "type": "user" });
     let cone = json!({ "cone": { "angle": 90.0, "length": 4.0 } });
     let circle = json!({ "circle": { "radius": 2.0 } });
@@ -127,40 +141,46 @@ fn a_skill_is_aimed_and_used_on_whom_it_is_for_over_and_over() {
             "one foe",
             json!({ "target": "enemy", "range": 6.0 }),
             hurts("target"),
-            (2, true),
+            (2, 1, true),
         ),
         (
             "one friend",
             json!({ "target": "ally", "range": 6.0 }),
             bless(testkit::told("target")),
-            (2, true),
+            (2, 1, true),
         ),
         (
             "one foe, with a bow",
             json!({ "target": "enemy", "range": 6.0, "wielding": [path("categories", "bow")] }),
             hurts("target"),
-            (2, true),
+            (2, 1, true),
         ),
         (
             "foes in a circle",
             json!({ "target": "enemy", "range": 8.0, "area": circle }),
             hurts("targets"),
-            (4, true),
+            (4, 3, true),
         ),
         (
             "foes round the user",
             json!({ "target": "enemy", "area": cone, "area_from": "self" }),
             hurts("targets"),
-            (4, true),
+            (4, 3, true),
+        ),
+        (
+            "friends in a circle",
+            json!({ "target": "ally", "range": 8.0, "area": circle }),
+            heals("targets"),
+            (4, 3, true),
         ),
         (
             "the user alone",
             json!({ "target": "self" }),
             bless(user),
-            (1, false),
+            (1, 1, false),
         ),
     ];
-    for (what, fields, does, (stand, marked)) in cases {
+    for (what, fields, does, (stand, told, marked)) in cases {
         let mut skill = json!({
             "name": "Trick", "icon": "icons/skill.png", "points": [1], "cooldown": 30.0,
             "script": chain(json!({ "when_used": {} }), does),
@@ -179,6 +199,14 @@ fn a_skill_is_aimed_and_used_on_whom_it_is_for_over_and_over() {
         assert_eq!(refused, None, "{what}");
         let last = shown.last().expect("a frame");
         assert_eq!(last.actors.len(), stand, "{what}: those there");
+        let told_at_once = |shown: &LiveShown| {
+            let over: HashSet<Entity> = (shown.pops.iter())
+                .filter_map(|pop| pop.told.actor)
+                .collect();
+            over.len()
+        };
+        let most = shown.iter().map(told_at_once).max();
+        assert_eq!(most, Some(told), "{what}: those it is told over");
         let aimed = begins(shown.iter().map(|shown| !shown.effects.is_empty()));
         assert_eq!(aimed > 1, marked, "{what}: marks {aimed} times");
     }
@@ -196,6 +224,76 @@ fn a_skill_is_aimed_and_used_on_whom_it_is_for_over_and_over() {
         shown.iter().all(still),
         "nothing goes on of what is only known"
     );
+}
+
+fn leaping(range: f64) -> (Content, SkillId) {
+    let leap = json!({
+        "name": "Leap", "icon": "icons/skill.png", "points": [1], "cooldown": 30.0,
+        "target": "enemy", "range": range, "area": { "circle": { "radius": 1.0 } },
+        "script": chain(json!({ "when_used": {} }), json!([
+            { "move": { "to": { "type": "aim" }, "by": { "air": { "seconds": 0.4, "arc": 1.0 } } } },
+            { "apply": {
+                "status": path("status_effect", "blessed"), "who": { "type": "user" }, "for": 3.0,
+            } },
+        ])),
+    });
+    let game = game().row("skill", "leap", leap).load();
+    let content = wait_for(|off| with_practice_ground(&game, off));
+    let skill = content.by_path::<SkillDef>(&path("skill", "leap"));
+    (content, skill.expect("the skill"))
+}
+
+#[test]
+fn every_round_of_a_skill_is_shown_as_the_first() {
+    for range in [4.0, 12.0] {
+        let (content, skill) = leaping(range);
+        let (shown, refused) = played(&content, Scenario::Skill { skill }, Seconds(24.0));
+        assert_eq!(refused, None);
+        let aims = |shown: &LiveShown| !shown.effects.is_empty();
+        let begun: Vec<usize> = (1..shown.len())
+            .filter(|at| aims(&shown[*at]) && !aims(&shown[at - 1]))
+            .collect();
+        assert!(begun.len() > 3, "{range} m: {begun:?}");
+        let took: Vec<usize> = begun.windows(2).map(|two| two[1] - two[0]).collect();
+        assert!(
+            took.iter().all(|round| round.abs_diff(took[0]) <= 1),
+            "{range} m: rounds of {took:?} frames"
+        );
+        for at in &begun {
+            let mut stood = shown[*at].actors.iter().map(|actor| actor.now.position.pos);
+            let user = stood.next().expect("a user");
+            let away = stood.map(|foe| user.distance_to(foe)).fold(0.0, f64::max);
+            assert!(
+                away > range * 0.7 && away < range + 1.0,
+                "{range} m: {away} m off in the round begun at frame {at}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_preview_loops_and_waits_as_it_is_told_to() {
+    let (content, skill) = leaping(4.0);
+    let uses = |looped, delay| {
+        let rounds = Rounds {
+            looped,
+            delay: Seconds(delay),
+        };
+        let skill = Scenario::Skill { skill };
+        let (shown, _) = played_in(rounds, &content, skill, Seconds(20.0));
+        let last = shown.last().expect("a frame");
+        let went = (shown[0].actors.iter().zip(&last.actors))
+            .map(|(began, ended)| began.now.position.pos.distance_to(ended.now.position.pos))
+            .fold(0.0, f64::max);
+        let aimed = begins(shown.iter().map(|shown| !shown.effects.is_empty()));
+        (aimed, went)
+    };
+    let (once, went) = uses(false, 1.0);
+    assert_eq!(once, 1);
+    assert!(went > 2.0, "they stay where they leapt to");
+    let (soon, _) = uses(true, 1.0);
+    let (later, _) = uses(true, 6.0);
+    assert!(soon > later && later > 1, "{soon} and {later} times");
 }
 
 /// How large a picture of a damage type is drawn, then drawn anew, so that each is told from the

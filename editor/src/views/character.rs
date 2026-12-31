@@ -26,7 +26,7 @@ use ui::find::Sought;
 use ui::glyph::Mark;
 use ui::input::{self, InputField, NumberField};
 use ui::menu::SteadyPopup;
-use ui::{controls, face, form, menu, panel, sheet};
+use ui::{controls, face, form, menu, panel, sheet, space};
 
 use crate::app::Editor;
 use crate::forms::{
@@ -50,7 +50,6 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     panel::scrolled(ui, |ui| {
         crate::shell::preview_heading(ui);
         row_form::preview::show(editor, ui, TestCharacterDef::TABLE, key);
-        ui.add_space(12.0);
         let top = ui.cursor().min;
         sheet::section_with(ui, "Look", |ui| {
             look_paste::buttons(editor, ui, TestCharacterDef::TABLE, key);
@@ -242,7 +241,7 @@ fn level(ui: &mut Ui, cx: &mut FormCx, character: &mut Map<String, Value>) -> Fo
             ui.label(face::small_faint(words));
         });
     });
-    ui.add_space(4.0);
+    space::group(ui);
     let said = Some(reached.to_string());
     forms::tell_field(ui, cx, ("Level", &stands, at), said, top, shown.beside);
     match shown.beside.act {
@@ -847,7 +846,7 @@ pub(crate) fn preview_extras(editor: &mut Editor, ui: &mut Ui, key: &str) {
         "Show equipment",
     )
     .on_hover_text("Show the preview in what the character wears and holds");
-    ui.add_space(6.0);
+    space::group(ui);
     ui.horizontal_wrapped(|ui| {
         let play = play::plays(editor, ui, |ui| {
             controls::marked_primary(ui, Mark::Play, format!("Play as {}", character.name))

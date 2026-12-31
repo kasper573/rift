@@ -26,6 +26,7 @@ use engine::systems::actor::rigging;
 use engine::systems::actor::skeleton::{ClipName, PieceGroupKey, PieceKey, TintName};
 use engine::systems::actor::{ActorModel, BodyId};
 use ui::egui::{self, Ui};
+use ui::space;
 
 use self::motion::PlayedMotion;
 use super::area::viewport::StageClip;
@@ -102,6 +103,10 @@ impl BodyView {
         self.strip = strip::StripState::default();
     }
 
+    fn plays_in_rounds(&self) -> bool {
+        self.clip.is_some() || self.shown.motion.once()
+    }
+
     /// Has the stage play `clip`, from its start.
     pub fn show_clip(&mut self, clip: ClipName) {
         if self.clip.as_ref() != Some(&clip) {
@@ -168,9 +173,9 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
                 return;
             }
             let playing = stage::show(editor, ui, key, &row);
-            ui.add_space(4.0);
+            space::group(ui);
             stage::trying(editor, ui, key, &row);
-            ui.add_space(8.0);
+            space::group(ui);
             strip::show(editor, ui, key, &row, playing.as_ref());
         });
 }

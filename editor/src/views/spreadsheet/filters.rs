@@ -4,7 +4,7 @@ use ui::egui::{self, Rect, Ui};
 use ui::find::Sought;
 use ui::glyph::Mark;
 use ui::input::InputField;
-use ui::{controls, face, field, ink, menu, theme};
+use ui::{controls, face, field, ink, menu, space, theme};
 
 use super::columns::{CellHolds, ColumnSource, SpreadsheetColumn};
 use super::paste::words_for;
@@ -95,7 +95,7 @@ pub(super) fn show(
     if let Some(index) = removed {
         view.filters.remove(index);
     }
-    ui.add_space(6.0);
+    space::group(ui);
 }
 
 const WIDTH: f32 = 320.0;

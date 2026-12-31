@@ -9,6 +9,7 @@ use ui::face;
 use ui::form;
 use ui::link;
 use ui::menu::SteadyPopup;
+use ui::space;
 use ui::theme;
 
 use crate::app::Editor;
@@ -221,7 +222,7 @@ fn show_note(editor: &Editor, ui: &mut Ui, path: &str) {
     if controls::button(ui, "Open in the text editor").clicked() {
         let _ = opener::open(project.root.join(path));
     }
-    ui.add_space(6.0);
+    space::group(ui);
     let text = project.files.text(path).unwrap_or_default();
     ui.add(egui::Label::new(face::mono(text).color(theme::TEXT)).wrap());
 }

@@ -13,7 +13,7 @@ use super::kinds::Armed;
 use super::placement;
 use super::{
     AreaDrag, AreaFrame, AreaSnapshot, AreaViewState, PickedInside, StagePress, automatic, carried,
-    draw, handles, nodes, pins, scene_tree, shapes,
+    draw, gizmo, handles, pins, scene_tree,
 };
 use crate::app::Editor;
 use crate::clipboard::{Clipboard, SceneClip};
@@ -35,7 +35,24 @@ pub(super) fn select_input(
     modifiers: egui::Modifiers,
 ) {
     let response = frame.response;
+    let fine = frame.unsnapped;
     carried::settle(editor, view_key);
+    if response.drag_started_by(egui::PointerButton::Primary)
+        && let Some(at) = ui.input(|i| i.pointer.press_origin())
+        && handles::at(editor, frame, at).is_none()
+        && let Some(drag) = gizmo::grasped(editor, view_key, frame, at)
+    {
+        set_drag(editor, view_key, drag);
+        return;
+    }
+    if matches!(
+        editor.views.area.view(view_key).drag,
+        Some(AreaDrag::Scale { .. })
+    ) && response.dragged_by(egui::PointerButton::Primary)
+    {
+        carried::follow(editor, view_key, frame, fine);
+        return;
+    }
     let Some(ground) = frame.pointer_ground else {
         if response.drag_stopped() {
             finish_select_drag(editor, view_key, frame, modifiers);
@@ -76,7 +93,6 @@ pub(super) fn select_input(
     }
     if response.dragged_by(egui::PointerButton::Primary) {
         track_move(editor.views.area.view_mut(view_key), ground);
-        let fine = EditorKey::Unsnapped.held_among(modifiers);
         carried::follow(editor, view_key, frame, fine);
         return;
     }
@@ -265,6 +281,7 @@ fn start_select_drag(editor: &mut Editor, view_key: &str, frame: &AreaFrame, pre
             AreaDrag::Move {
                 from: ground,
                 moved: false,
+                along: None,
             },
         );
         return;
@@ -307,6 +324,7 @@ fn start_select_drag(editor: &mut Editor, view_key: &str, frame: &AreaFrame, pre
                 AreaDrag::Move {
                     from: ground,
                     moved: false,
+                    along: None,
                 },
             );
             return;
@@ -324,6 +342,7 @@ fn start_select_drag(editor: &mut Editor, view_key: &str, frame: &AreaFrame, pre
                 AreaDrag::Move {
                     from: ground,
                     moved: false,
+                    along: None,
                 },
             );
         }
@@ -336,7 +355,7 @@ fn set_drag(editor: &mut Editor, view_key: &str, drag: AreaDrag) {
 }
 
 pub(super) fn track_move(view: &mut AreaViewState, ground: Pos<Meters>) {
-    if let Some(AreaDrag::Move { from, moved }) = view.drag.as_mut()
+    if let Some(AreaDrag::Move { from, moved, .. }) = view.drag.as_mut()
         && (ground.x - from.x).abs() + (ground.y - from.y).abs() > 0.25
     {
         *moved = true;
@@ -366,11 +385,14 @@ pub(super) fn boxed(
     hits: impl Iterator<Item = String>,
     modifiers: egui::Modifiers,
 ) -> Vec<String> {
-    let mut parts = kept_parts(
-        editor,
-        frame,
-        EditorKey::ExtendSelection.held_among(modifiers),
-    );
+    let takes_out = EditorKey::ToggleSelection.held_among(modifiers);
+    let adds = EditorKey::ExtendSelection.held_among(modifiers);
+    let mut parts = kept_parts(editor, frame, adds || takes_out);
+    if takes_out {
+        let gone: Vec<String> = hits.collect();
+        parts.retain(|part| !gone.contains(part));
+        return parts;
+    }
     for part in hits {
         if !parts.contains(&part) {
             parts.push(part);
@@ -398,9 +420,13 @@ fn finish_select_drag(
     if (frame.response.ctx).input(|input| EditorKey::Cancel.pressed(input)) {
         return;
     }
-    let fine = EditorKey::Unsnapped.held_among(modifiers);
-    if let Some(AreaDrag::Handle { .. } | AreaDrag::Move { .. }) =
-        &editor.views.area.view(view_key).drag
+    let fine = frame.unsnapped;
+    if let Some(
+        AreaDrag::Handle { .. }
+        | AreaDrag::Move { .. }
+        | AreaDrag::Turn { .. }
+        | AreaDrag::Scale { .. },
+    ) = &editor.views.area.view(view_key).drag
     {
         carried::finish(editor, view_key, frame, fine);
         return;
@@ -418,9 +444,14 @@ fn finish_select_drag(
             let count = hits.len();
             let parts = boxed(editor, frame, hits.into_iter(), modifiers);
             frame.select(editor, parts);
-            skipped.tell(editor, view_key, count);
+            if !EditorKey::ToggleSelection.held_among(modifiers) {
+                skipped.tell(editor, view_key, count);
+            }
         }
-        AreaDrag::Handle { .. } | AreaDrag::Move { .. } => {}
+        AreaDrag::Handle { .. }
+        | AreaDrag::Move { .. }
+        | AreaDrag::Turn { .. }
+        | AreaDrag::Scale { .. } => {}
         AreaDrag::Pin(place) => {
             let at = crate::views::snap(ground, fine);
             pins::move_pin(editor, frame, &place, at);
@@ -443,26 +474,6 @@ pub(super) fn snapped_delta(from: Pos<Meters>, to: Pos<Meters>, fine: bool) -> (
     } else {
         ((dx * 2.0).round() / 2.0, (dy * 2.0).round() / 2.0)
     }
-}
-
-pub(crate) fn move_selection(editor: &mut Editor, frame: &AreaFrame, dx: f64, dy: f64) {
-    frame.once_selected(editor, move |editor, frame| {
-        let moved = selected_nodes(editor, frame);
-        let Some(moved) = frame
-            .filed(editor, &moved)
-            .filter(|moved| !moved.is_empty())
-        else {
-            return;
-        };
-        let (reader, names) = (frame.reader.as_ref(), frame.names.as_ref());
-        nodes::change_scene(editor, &frame.bundle, |scene| {
-            for node in &moved {
-                scene.module_mut(node)?.shift(dx, dy);
-            }
-            let what = shapes::nodes_label(scene, &moved, reader, names)?;
-            Some(format!("{what} moved"))
-        });
-    });
 }
 
 pub(crate) fn copy_selection(editor: &mut Editor, frame: &AreaSnapshot) {

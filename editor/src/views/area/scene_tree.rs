@@ -763,7 +763,7 @@ impl<'a> SceneSource<'a> {
             SceneAction::Group(one()),
         );
         ui.separator();
-        item(ui, "Hide", None, SceneAction::Hide(one()));
+        item(ui, "Hide", Some(EditorKey::Hide), SceneAction::Hide(one()));
         ui.separator();
         item(ui, "Copy", Some(EditorKey::Copy), SceneAction::Copy(one()));
         item(ui, "Cut", Some(EditorKey::Cut), SceneAction::Cut(one()));
@@ -837,10 +837,15 @@ impl<'a> SceneSource<'a> {
             Some(EditorKey::Group),
             SceneAction::Group(one()),
         );
-        item(ui, "Ungroup", None, SceneAction::Ungroup(one()));
+        item(
+            ui,
+            "Ungroup",
+            Some(EditorKey::Ungroup),
+            SceneAction::Ungroup(one()),
+        );
         item(ui, "Move to group…", None, SceneAction::MoveTo(one()));
         ui.separator();
-        item(ui, "Hide", None, SceneAction::Hide(one()));
+        item(ui, "Hide", Some(EditorKey::Hide), SceneAction::Hide(one()));
         ui.separator();
         item(ui, "Copy", Some(EditorKey::Copy), SceneAction::Copy(one()));
         item(ui, "Cut", Some(EditorKey::Cut), SceneAction::Cut(one()));
@@ -898,7 +903,7 @@ impl<'a> SceneSource<'a> {
         );
         item(ui, "Move to group…", None, SceneAction::MoveTo(all()));
         ui.separator();
-        item(ui, "Hide", None, SceneAction::Hide(all()));
+        item(ui, "Hide", Some(EditorKey::Hide), SceneAction::Hide(all()));
         ui.separator();
         item(ui, "Copy", Some(EditorKey::Copy), SceneAction::Copy(all()));
         item(ui, "Cut", Some(EditorKey::Cut), SceneAction::Cut(all()));
@@ -927,19 +932,19 @@ impl<'a> SceneSource<'a> {
     fn patch_menu(&self, ui: &mut Ui, path: &str) -> Option<SceneAction> {
         let mut picked = None;
         let entries = [
-            (
-                "Pick up",
-                EditorKey::ArmUnderPointer,
-                SceneAction::PickUp(path.to_owned()),
-            ),
+            ("Pick up", None, SceneAction::PickUp(path.to_owned())),
             (
                 "Go to",
-                EditorKey::FrameSelection,
+                Some(EditorKey::FrameSelection),
                 SceneAction::FrameGround(path.to_owned()),
             ),
         ];
         for (text, key, action) in entries {
-            if ui.add(widgets::shortcut_button(text, key)).clicked() {
+            let clicked = match key {
+                Some(key) => ui.add(widgets::shortcut_button(text, key)).clicked(),
+                None => menu::entry(ui, text).clicked(),
+            };
+            if clicked {
                 picked = Some(action);
                 ui.close();
             }

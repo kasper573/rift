@@ -36,9 +36,14 @@ const CUT_HALVINGS: usize = 24;
 pub const STAGE_FARTHEST: Meters = Meters(400.0);
 /// How far down the camera looks when it looks straight down.
 const TOP_DOWN: Degrees = Degrees(89.0);
-const LOWEST_PITCH: Degrees = Degrees(5.0);
+const FARTHEST_UP: Degrees = Degrees(-89.0);
+/// The lowest an orbit goes, unless it stood lower already: from under that the ground hides what
+/// it goes round.
+const LOWEST_ORBIT: Degrees = Degrees(5.0);
 /// Degrees of turn and tilt a pixel of drag gives.
 const ORBIT_PER_PIXEL: f32 = 0.4;
+const LOOK_PER_PIXEL: f32 = 0.15;
+const ZOOM_PIXELS: f32 = 240.0;
 /// How much of the frame an area fills when the camera frames it.
 const FRAME_MARGIN: f64 = 1.15;
 /// How far apart the points of a ground line are, so it bends with the terrain: no closer on
@@ -52,31 +57,20 @@ const BEND_PIXELS: f32 = 32.0;
 /// of view bends only where it shows.
 const SEEN_STRETCH: f64 = 32.0;
 
-/// A camera looking at a point of the ground from a yaw, a pitch and a distance.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct OrbitCamera {
     pub target: Pos<Meters>,
     pub yaw: Radians,
     pub pitch: Radians,
     pub distance: Meters,
-    /// How high over the ground at its target it looks.
     #[serde(default)]
     pub lift: Meters,
     /// The origin its views last told positions from, kept while the target stays within its
     /// reach, so a target roaming to and fro where two origins meet moves it once.
     #[serde(skip)]
     pub origin: RenderOrigin,
-    /// What the camera has over the designer's own while it looks through a picture, until it
-    /// is moved.
     #[serde(skip)]
-    pub through: Option<LookedThrough>,
-}
-
-/// How high over the ground under its target a camera looks, and how wide it sees.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct LookedThrough {
-    pub lift: Meters,
-    pub fov: Degrees,
+    pub through: Option<Degrees>,
 }
 
 impl Default for OrbitCamera {
@@ -105,6 +99,7 @@ impl OrbitCamera {
     pub fn frame(&mut self, bounds: Rect<Meters>) {
         let center = bounds.center();
         self.look_at(Pos::new(center.x, center.y));
+        self.lift = Meters(0.0);
         self.distance = OrbitCamera::framing_distance(bounds);
     }
 
@@ -128,14 +123,76 @@ impl OrbitCamera {
         self.pitch = TOP_DOWN.radians();
     }
 
-    /// Turns by `delta.x` and tilts by `delta.y` pixels of drag.
     pub fn orbit(&mut self, delta: Vec2) {
+        let lowest = LOWEST_ORBIT.radians().0.min(self.pitch.0);
+        self.turn(delta * ORBIT_PER_PIXEL, Radians(lowest));
+    }
+
+    pub fn look_around(&mut self, heights: HeightReads<'_>, delta: Vec2) {
+        let eye = self.stand_clear(heights);
+        self.turn(delta * LOOK_PER_PIXEL, FARTHEST_UP.radians());
+        self.look_ahead_from(heights, eye);
+    }
+
+    pub fn fly(&mut self, heights: HeightReads<'_>, by: DVec3) {
         self.through = None;
-        self.yaw = Radians(self.yaw.0 - delta.x.to_radians() * ORBIT_PER_PIXEL);
-        self.pitch = Radians(
-            (self.pitch.0 + delta.y.to_radians() * ORBIT_PER_PIXEL)
-                .clamp(LOWEST_PITCH.radians().0, TOP_DOWN.radians().0),
-        );
+        let eye = self.stand_clear(heights);
+        let ahead = -self.back();
+        let (sin, cos) = f64::from(self.yaw.0).sin_cos();
+        let right = DVec3::new(cos, 0.0, -sin);
+        self.look_ahead_from(heights, eye + right * by.x + DVec3::Y * by.y + ahead * by.z);
+        self.stand_clear(heights);
+    }
+
+    fn settle_on_ground(&mut self, area: &Area) {
+        let heights = area.heights.at_hand();
+        let eye = self.stand_clear(heights);
+        let ray = WorldRay {
+            origin: eye,
+            direction: -self.back(),
+        };
+        let bounds = area.size.bounds();
+        let lens = View::new(self.transform(heights), Vec2::ONE, self.lens()).lens();
+        if let Some(ground) = ground_hit_through(heights, bounds, ray, lens) {
+            let at = DVec3::new(ground.x, heights.height_at(ground).0, ground.y);
+            self.distance = Meters(eye.distance(at).max(NEAREST.0));
+            self.look_ahead_from(heights, eye);
+        }
+    }
+
+    fn turn(&mut self, degrees: Vec2, lowest: Radians) {
+        self.through = None;
+        self.yaw = Radians(self.yaw.0 - degrees.x.to_radians());
+        self.pitch =
+            Radians((self.pitch.0 + degrees.y.to_radians()).clamp(lowest.0, TOP_DOWN.radians().0));
+    }
+
+    fn back(&self) -> DVec3 {
+        let (sin, cos) = f64::from(self.pitch.0).sin_cos();
+        let (yaw_sin, yaw_cos) = f64::from(self.yaw.0).sin_cos();
+        DVec3::new(cos * yaw_sin, sin, cos * yaw_cos)
+    }
+
+    fn stand_clear(&mut self, heights: HeightReads<'_>) -> DVec3 {
+        let target = heights.height_at(self.target) + self.lift;
+        let eye =
+            DVec3::new(self.target.x, target.0, self.target.y) + self.back() * self.distance.0;
+        let origin = self.origin();
+        let told = origin.world_point(Pos::new(eye.x, eye.z), Meters(eye.y));
+        let clear = Shot {
+            eye: told,
+            target: told,
+        }
+        .over(heights, &origin);
+        let raised = f64::from(clear.eye.y - told.y);
+        self.lift.0 += raised;
+        eye + DVec3::Y * raised
+    }
+
+    fn look_ahead_from(&mut self, heights: HeightReads<'_>, eye: DVec3) {
+        let ahead = eye - self.back() * self.distance.0;
+        self.look_at(Pos::new(ahead.x, ahead.z));
+        self.lift = Meters(ahead.y - heights.height_at(self.target).0);
     }
 
     /// Slides the target along the ground by `delta` metres across and away from the camera.
@@ -161,7 +218,7 @@ impl OrbitCamera {
 
     /// The field of view it sees, top to bottom.
     pub fn lens(&self) -> Degrees {
-        self.through.map_or(LENS, |through| through.fov)
+        self.through.unwrap_or(LENS)
     }
 
     /// The camera that stands `eye_height` over the ground at `eye` and looks at the point
@@ -181,13 +238,11 @@ impl OrbitCamera {
             yaw: Radians(east.atan2(south) as f32),
             pitch: Radians((up / away.max(f64::EPSILON)).asin() as f32),
             distance: Meters(away),
+            lift: target_height,
             ..OrbitCamera::default()
         };
         camera.look_at(target);
-        camera.through = Some(LookedThrough {
-            lift: target_height,
-            fov,
-        });
+        camera.through = Some(fov);
         camera
     }
 
@@ -218,9 +273,8 @@ impl OrbitCamera {
     /// under it.
     pub fn transform(&self, heights: HeightReads<'_>) -> Transform {
         let origin = self.origin();
-        let lift = self.through.map_or(self.lift, |through| through.lift);
         let orbit = Orbit {
-            target: origin.world_point(self.target, heights.height_at(self.target) + lift),
+            target: origin.world_point(self.target, heights.height_at(self.target) + self.lift),
             yaw: self.yaw,
             pitch: self.pitch,
             distance: self.distance,
@@ -243,41 +297,211 @@ pub fn view_from(transform: Transform, viewport: Vec2, lens: Degrees) -> View {
     View::new(transform, viewport, lens)
 }
 
-/// Moves `camera` as the pointer asks of `response`: the right button orbits, the middle button or
-/// Space with the left drags the ground along, the wheel draws back and in, as far as `farthest`.
-/// Answers whether the pointer is busy with the camera.
-pub(crate) fn navigate(
-    ui: &Ui,
-    response: &Response,
-    camera: &mut OrbitCamera,
-    height: f32,
-    farthest: Meters,
-) -> bool {
-    if response.dragged_by(PointerButton::Secondary) {
-        let delta = dragged(ui, response);
-        camera.orbit(Vec2::new(delta.x, delta.y));
-        return true;
+#[derive(Clone, Copy)]
+pub(crate) struct CameraRoom<'a> {
+    pub area: &'a Area,
+    pub height: f32,
+    pub farthest: Meters,
+    pub freedom: CameraFreedom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CameraFreedom {
+    OverGround,
+    RoundAThing,
+    FromAbove,
+}
+
+#[derive(Default)]
+pub struct CameraHand {
+    held: Option<HeldCamera>,
+    pub speed: FlySpeed,
+}
+
+struct HeldCamera {
+    stage: egui::Id,
+    button: PointerButton,
+    does: CameraMove,
+    moved: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CameraMove {
+    LooksAround,
+    Orbits,
+    Pans,
+    Zooms,
+}
+
+/// How many times the camera's distance from what it looks at a second of flying goes, so it is as
+/// fast to the eye close to the ground as far over it.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(transparent)]
+pub struct FlySpeed(f64);
+
+impl Default for FlySpeed {
+    fn default() -> FlySpeed {
+        FlySpeed(0.6)
     }
-    let space = ui.input(|i| EditorKey::Pan.held(i));
-    let panning = response.dragged_by(PointerButton::Middle)
-        || (space && response.dragged_by(PointerButton::Primary));
-    if panning {
-        let delta = dragged(ui, response);
-        let per_pixel = camera.metres_per_pixel(height);
-        camera.pan(DVec2::new(f64::from(-delta.x), f64::from(delta.y)) * per_pixel);
-        return true;
+}
+
+impl FlySpeed {
+    const SLOWEST: f64 = 0.02;
+    const FASTEST: f64 = 20.0;
+    const FASTER: f64 = 4.0;
+
+    fn scroll(&mut self, by: f32) {
+        let faster = f64::from(by / ZOOM_PIXELS).exp2();
+        self.0 = (self.0 * faster).clamp(FlySpeed::SLOWEST, FlySpeed::FASTEST);
     }
-    if response.hovered() {
-        // Whatever scrolls round the stage takes what is left of the wheel once the stage is drawn.
-        let scroll = ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta));
+
+    fn step(self, ui: &Ui, distance: Meters) -> f64 {
+        let (dt, faster) = ui.input(|i| (i.stable_dt.min(0.1), EditorKey::MoveFaster.held(i)));
+        let faster = if faster { FlySpeed::FASTER } else { 1.0 };
+        self.0 * faster * distance.0 * f64::from(dt)
+    }
+}
+
+impl CameraHand {
+    pub(crate) fn flying_at(speed: FlySpeed) -> CameraHand {
+        CameraHand { held: None, speed }
+    }
+
+    pub(crate) fn is_busy(&self) -> bool {
+        self.held.is_some()
+    }
+
+    pub(crate) fn navigate(
+        &mut self,
+        ui: &Ui,
+        response: &Response,
+        camera: &mut OrbitCamera,
+        room: CameraRoom<'_>,
+    ) -> bool {
+        self.take_hold(ui, response, room.freedom);
+        let Some(held) = self.held.as_mut().filter(|held| held.stage == response.id) else {
+            self.scroll(ui, response, camera, room);
+            return false;
+        };
+        if !ui.input(|i| i.pointer.button_down(held.button)) {
+            let (does, moved) = (held.does, held.moved);
+            self.held = None;
+            if does == CameraMove::LooksAround && moved && room.freedom == CameraFreedom::OverGround
+            {
+                camera.settle_on_ground(room.area);
+            }
+            return moved;
+        }
+        if response.dragged() {
+            held.moved = true;
+            let delta = dragged(ui, response);
+            let heights = room.area.heights.at_hand();
+            match held.does {
+                CameraMove::LooksAround => {
+                    camera.look_around(heights, Vec2::new(delta.x, delta.y));
+                }
+                CameraMove::Orbits => camera.orbit(Vec2::new(delta.x, delta.y)),
+                CameraMove::Zooms => {
+                    let nearer = delta.x - delta.y;
+                    camera.zoom((-nearer / ZOOM_PIXELS).exp2(), room.farthest);
+                }
+                CameraMove::Pans => {
+                    let per_pixel = camera.metres_per_pixel(room.height);
+                    let across = DVec2::new(f64::from(-delta.x), f64::from(delta.y));
+                    camera.pan(across * per_pixel);
+                }
+            }
+        }
+        if held.does == CameraMove::LooksAround {
+            let way = ui.input(EditorKey::flown);
+            if way != [0, 0, 0] {
+                held.moved = true;
+                let step = self.speed.step(ui, camera.distance);
+                let way = DVec3::from_array(way.map(f64::from)).normalize();
+                camera.fly(room.area.heights.at_hand(), way * step);
+                ui.ctx().request_repaint();
+            }
+            self.speed.scroll(take_scroll(ui));
+        }
+        true
+    }
+
+    pub(crate) fn flies(&self, response: &Response) -> bool {
+        (self.held.as_ref())
+            .is_some_and(|held| held.stage == response.id && held.does == CameraMove::LooksAround)
+    }
+
+    fn take_hold(&mut self, ui: &Ui, response: &Response, freedom: CameraFreedom) {
+        if !response.is_pointer_button_down_on() {
+            return;
+        }
+        let begun = ui.input(|i| {
+            let pressed = |button| i.pointer.button_pressed(button);
+            if pressed(PointerButton::Middle) {
+                Some((PointerButton::Middle, CameraMove::Pans))
+            } else if pressed(PointerButton::Secondary) {
+                let does = if EditorKey::Orbit.held(i) {
+                    CameraMove::Zooms
+                } else if freedom == CameraFreedom::FromAbove {
+                    CameraMove::Pans
+                } else {
+                    CameraMove::LooksAround
+                };
+                Some((PointerButton::Secondary, does))
+            } else if pressed(PointerButton::Primary) && EditorKey::Orbit.held(i) {
+                let pans = EditorKey::Pan.held(i) || freedom == CameraFreedom::FromAbove;
+                let does = if pans {
+                    CameraMove::Pans
+                } else {
+                    CameraMove::Orbits
+                };
+                Some((PointerButton::Primary, does))
+            } else {
+                None
+            }
+        });
+        let Some((button, does)) = begun else {
+            return;
+        };
+        if does == CameraMove::LooksAround {
+            // Its keys would be typed into whatever has the keyboard.
+            response.request_focus();
+        }
+        self.held = Some(HeldCamera {
+            stage: response.id,
+            button,
+            does,
+            moved: false,
+        });
+    }
+
+    fn scroll(&self, ui: &Ui, response: &Response, camera: &mut OrbitCamera, room: CameraRoom<'_>) {
+        if !response.hovered() {
+            return;
+        }
         let pinch = ui.input(|i| i.zoom_delta());
+        let scroll = take_scroll(ui);
         if pinch != 1.0 {
-            camera.zoom(1.0 / pinch, farthest);
-        } else if scroll.y != 0.0 {
-            camera.zoom((-scroll.y / 240.0).exp2(), farthest);
+            camera.zoom(1.0 / pinch, room.farthest);
+        } else if scroll != 0.0 {
+            camera.zoom((-scroll / ZOOM_PIXELS).exp2(), room.farthest);
         }
     }
-    false
+
+    pub(crate) fn slide_by_keys(&self, ui: &Ui, camera: &mut OrbitCamera) {
+        let [x, y] = ui.input(EditorKey::arrows_held);
+        if [x, y] != [0, 0] {
+            let step = self.speed.step(ui, camera.distance);
+            camera.pan(DVec2::new(f64::from(x), -f64::from(y)).normalize() * step);
+            ui.ctx().request_repaint();
+        }
+    }
+}
+
+/// What the wheel turned, which whatever scrolls round the stage would take once it is drawn.
+fn take_scroll(ui: &Ui) -> f32 {
+    ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta))
+        .y
 }
 
 /// The viewport an area is drawn in: the camera's projection over the screen rectangle it fills,

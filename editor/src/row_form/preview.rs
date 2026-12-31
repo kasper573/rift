@@ -50,13 +50,15 @@ use crate::views::area::viewport::{StageClip, StandingActor};
 use crate::views::character;
 use crate::views::not_shown;
 use crate::views::preview_face::PreviewFace;
+use crate::views::rounds::{Round, RoundTakes, Rounds};
 use crate::views::stage::{self as view_stage, StageState};
 use crate::views::world;
 
 pub struct RowPreviewState {
     pub action: Action,
     pub playing: bool,
-    pub started: f64,
+    round: Round,
+    takes: Option<RoundTakes>,
     /// The body a status is shown on; whoever is played as until one is picked.
     pub status_body: Option<String>,
     /// What the preview of a skill shows of it.
@@ -78,7 +80,8 @@ impl Default for RowPreviewState {
         RowPreviewState {
             action: Action::Idle,
             playing: true,
-            started: 0.0,
+            round: Round::default(),
+            takes: None,
             status_body: None,
             skill_face: PreviewFace::Model,
             stages: HashMap::new(),
@@ -90,9 +93,11 @@ impl Default for RowPreviewState {
     }
 }
 
-pub(super) struct Pose {
-    action: Action,
-    playing: bool,
+impl RowPreviewState {
+    fn is_over(&self, rounds: Rounds) -> bool {
+        let takes = self.takes.filter(|_| self.playing);
+        takes.is_some_and(|takes| self.round.is_held_at_its_end(rounds, takes))
+    }
 }
 
 /// Whether something shows a thing of `table` beside its page.
@@ -149,19 +154,15 @@ fn at_rest(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         | BuildingDef::TABLE => return built::show(editor, ui, table, key),
         _ => {}
     }
-    let now = ui.input(|i| i.time);
-    let state = &editor.views.preview;
-    let pose = Pose {
-        action: state.action,
-        playing: state.playing,
-    };
-    draw_preview(editor, ui, table, key, &pose);
+    draw_preview(editor, ui, table, key);
     if table == TestCharacterDef::TABLE {
         character::preview_extras(editor, ui, key);
     }
     if matches!(table, NpcDef::TABLE | ClassDef::TABLE | BodyDef::TABLE) {
         ui.horizontal(|ui| {
+            let rounds = editor.views.toggles.rounds;
             let state = &mut editor.views.preview;
+            let was = state.action;
             controls::combo("preview-action")
                 .selected_text(state.action.as_ref())
                 .width(80.0)
@@ -170,14 +171,23 @@ fn at_rest(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
                         ui.selectable_value(&mut state.action, action, action.as_ref());
                     }
                 });
-            let (mark, word) = if state.playing {
+            if state.action != was {
+                state.round = Round::default();
+            }
+            let over = state.is_over(rounds);
+            let (mark, word) = if state.playing && !over {
                 (Mark::Pause, "Pause")
             } else {
                 (Mark::Play, "Play")
             };
             if glyph::button(ui, mark, 14.0, theme::TEXT, word).clicked() {
-                state.playing = !state.playing;
-                state.started = now;
+                state.playing = !state.playing || over;
+                if over {
+                    state.round.begin(Seconds(0.0));
+                }
+            }
+            if Motion::Action(state.action).once() {
+                editor.views.toggles.rounds.options(ui);
             }
         });
         if editor.views.preview.playing {
@@ -213,6 +223,7 @@ fn show_status(editor: &mut Editor, ui: &mut Ui, key: &str) {
         let hour = setup.map(|setup| setup.game_hour);
         let scene = Scene::Live(Scenario::Status { body, effect }, hour);
         stage::show(editor, ui, &format!("status_effect/{key}"), scene);
+        ui.horizontal(|ui| editor.views.toggles.rounds.options(ui));
     } else {
         ui.label(theme::warn("Pick a body to show the status on"));
     }
@@ -261,12 +272,15 @@ fn show_skill(editor: &mut Editor, ui: &mut Ui, key: &str) {
             let hour = setup.map(|setup| setup.game_hour);
             let scene = Scene::Live(Scenario::Skill { skill }, hour);
             stage::show(editor, ui, &format!("skill/{key}"), scene);
+            if !skill.is_passive(&content) {
+                ui.horizontal(|ui| editor.views.toggles.rounds.options(ui));
+            }
         }
     }
     reads::skill(ui, &content, skill);
 }
 
-fn draw_preview(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, pose: &Pose) {
+fn draw_preview(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     let Some(content) = editor.loaded() else {
         return;
     };
@@ -293,10 +307,23 @@ fn draw_preview(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, pose: 
         return;
     };
     let stance = stance::of_hands(&content, &dressed.hands);
-    let clip = Some(StageClip::played(
-        model.rig(),
-        model.standing_clip(stance, &Motion::Action(pose.action), BodyPose::Idle),
-    ));
+    let motion = Motion::Action(editor.views.preview.action);
+    let resolved = model.resolve(stance, &motion, BodyPose::Idle, 0);
+    let clip = Some(StageClip::played(model.rig(), resolved.played));
+    let rounds = editor.views.toggles.rounds;
+    let state = &mut editor.views.preview;
+    let held = if motion.once() {
+        let takes = RoundTakes::just(resolved.length);
+        state.takes = Some(takes);
+        if state.playing {
+            let dt = Seconds(ui.input(|input| input.stable_dt));
+            state.round.advance(rounds, takes, dt);
+        }
+        Some(state.round.within(takes.lasts))
+    } else {
+        state.takes = None;
+        (!state.playing).then_some(Seconds(0.0))
+    };
     let props = view_stage::props(&content, model, model.hands(), &dressed.hands);
     let picked = setup.as_ref().and_then(|setup| setup.character.as_deref());
     let beside = picked.and_then(|key| dressed_as(&content, TestCharacterDef::TABLE, key, true));
@@ -334,7 +361,6 @@ fn draw_preview(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, pose: 
             plate,
         );
     }
-    let held = (!pose.playing).then_some(Seconds(0.0));
     let look = (&dressed.appearance, &dressed.worn);
     let mut standing = view_stage::standing(&content, look, clip, held, Vec::new(), props);
     let mut cast = Vec::new();

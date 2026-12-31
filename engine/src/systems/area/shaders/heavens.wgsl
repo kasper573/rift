@@ -18,6 +18,8 @@ struct Heavens {
     moon_size: f32,
     air: array<vec4<f32>, AIR_WAYS>,
     cloud_base: f32,
+    cloud_afar: f32,
+    origin: vec2<f32>,
     cloud_tile: f32,
     drift: vec2<f32>,
     // Where in the noise cloud begins under a clear sky and under a full cover, in x and y, and
@@ -90,7 +92,7 @@ fn cloud_base() -> f32 {
 }
 
 fn cloud_drift() -> vec2<f32> {
-    return heavens.drift;
+    return heavens.drift + cloud_follows;
 }
 
 // How far the wind carries the rain sideways for every metre it falls (x east, z south).

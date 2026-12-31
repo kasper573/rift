@@ -243,12 +243,15 @@ fn a_skill_of_a_tree_is_dragged_to_a_cell_or_onto_the_one_after_it_and_goes_with
         first + (next - first) * egui::vec2(across, down)
     };
 
-    for (held, to, at) in [
-        (Modifiers::NONE, [3.0, 1.0], json!([3, 1])),
-        (Modifiers::ALT, [2.5, 1.0], json!([2.5, 1])),
+    for (snaps, to, at) in [
+        (true, [3.0, 1.0], json!([3, 1])),
+        (false, [2.5, 1.0], json!([2.5, 1])),
     ] {
+        if !snaps {
+            page.press(&mut editor, Key::X, Modifiers::NONE);
+        }
         let (from, to) = (node(&page, "Brace"), cell(&page, to[0], to[1]));
-        page.drag(&mut editor, from, to, held);
+        page.drag(&mut editor, from, to, Modifiers::NONE);
         let moved = page.file(&mut editor)["tree"][1]["at"].clone();
         let same = |axis: usize| moved[axis].as_f64() == at[axis].as_f64();
         assert!(same(0) && same(1), "{moved} is {at}");
@@ -536,9 +539,13 @@ fn a_test_characters_level_is_its_experience_said_by_its_class() {
 }
 
 #[test]
-fn a_test_character_starts_where_the_game_does_until_it_has_a_start_of_its_own() {
+fn what_a_test_character_is_given_begins_as_the_game_has_it() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game().row("test_character", "juno", json!({ "name": "Juno" }));
+    let visits = json!({ "name": "Visits", "holds": "integer" });
+    let game = support::game()
+        .memory("bribed", "never")
+        .row("memories", "visits", visits)
+        .row("test_character", "juno", json!({ "name": "Juno" }));
     let mut editor = support::open(game, &scratch);
     let mut page = Page::of(&mut editor, "test_character", "juno");
     let settings = file_of(&mut editor, SETTINGS_FILE);
@@ -547,6 +554,15 @@ fn a_test_character_starts_where_the_game_does_until_it_has_a_start_of_its_own()
     page.add(&mut editor, "Start");
     let start = page.file(&mut editor)["start"].clone();
     assert_eq!(start, settings["start"]);
+
+    page.add(&mut editor, "Memories");
+    for name in ["bribed", "visits"] {
+        page.add_to(&mut editor, "/memories");
+        page.pick(&mut editor, name);
+    }
+    let memories = page.file(&mut editor)["memories"].clone();
+    assert_eq!(memories, json!({ "bribed": true, "visits": 1 }));
+    support::settled(&mut editor);
 }
 
 #[test]
@@ -738,31 +754,6 @@ fn letter_between(giver: Pos<Meters>, taker: &Value) -> Game {
 }
 
 #[test]
-fn a_test_character_holds_each_memory_as_what_it_remembers() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game()
-        .memory("bribed", "never")
-        .row(
-            "memories",
-            "visits",
-            json!({ "name": "Visits", "holds": "integer" }),
-        )
-        .row("test_character", "juno", json!({ "name": "Juno" }));
-    let mut editor = support::open(game, &scratch);
-    let mut page = Page::of(&mut editor, "test_character", "juno");
-    page.add(&mut editor, "Memories");
-
-    for name in ["bribed", "visits"] {
-        page.add_to(&mut editor, "/memories");
-        page.pick(&mut editor, name);
-    }
-
-    let memories = page.file(&mut editor)["memories"].clone();
-    assert_eq!(memories, json!({ "bribed": true, "visits": 1 }));
-    support::settled(&mut editor);
-}
-
-#[test]
 fn what_players_do_together_is_switched_off_and_back_as_the_starter_has_it() {
     let trade = |slots: u32| json!({ "reach": 6.0, "slots": slots, "accept_waits": 3.0 });
     let scratch = tempfile::tempdir().expect("scratch");
@@ -807,7 +798,7 @@ fn what_players_do_together_is_switched_off_and_back_as_the_starter_has_it() {
 }
 
 #[test]
-fn a_time_added_to_the_day_stands_in_the_order_of_the_hours() {
+fn a_time_added_to_the_day_stands_in_the_order_of_the_hours_and_a_role_is_named_by_its_name() {
     let scratch = tempfile::tempdir().expect("scratch");
     let time = |name: &str, from: f64| json!({ "name": name, "from": from, "color": [9, 9, 9], "icon": "icons/hero.png" });
     let game = support::game().edit_settings(|settings| {
@@ -838,16 +829,8 @@ fn a_time_added_to_the_day_stands_in_the_order_of_the_hours() {
         names(&page, &mut editor),
         [day("Time 1", 4.0), day("Day", 6.0), day("Night", 20.0)]
     );
-}
-
-#[test]
-fn a_role_added_to_the_settings_is_named_by_its_name() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(support::game(), &scratch);
-    let mut page = Page::of_settings(&mut editor);
 
     page.click_on(&mut editor, "Role");
-
     let role = page.file(&mut editor)["roles"][0].clone();
     assert!(
         role["word"].as_str().is_some_and(|word| !word.is_empty()),

@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::Editor;
 use crate::doc::NodeTold;
-use crate::views::area::camera::OrbitCamera;
+use crate::views::area::camera::{FlySpeed, OrbitCamera};
 use crate::views::area::catalogue::{CatalogueSide, Hotbar};
 
 // Per-user state stays outside content folders, so it never ships with a game.
@@ -152,6 +152,7 @@ pub struct EditorSettings {
     pub text_size: TextSize,
     /// Whether nothing on screen flashes, slides or fades.
     pub less_motion: bool,
+    pub fly_speed: FlySpeed,
     /// The program sounds are edited in, where it isn't the system's own choice.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_program: Option<PathBuf>,

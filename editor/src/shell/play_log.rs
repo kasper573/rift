@@ -2,7 +2,7 @@
 
 use ui::controls;
 use ui::egui::{self, RichText, Ui};
-use ui::{theme, words};
+use ui::{space, theme, words};
 
 use crate::app::Editor;
 use crate::play;
@@ -20,7 +20,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
         }
         ui.label(theme::faint(words::counted(editor.output.lines.len(), "line")).size(13.0));
     });
-    ui.add_space(6.0);
+    space::group(ui);
     let lines = &editor.output.lines;
     egui::ScrollArea::both()
         .stick_to_bottom(true)

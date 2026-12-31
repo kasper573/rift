@@ -43,7 +43,7 @@ use ui::controls;
 use ui::egui::{self, Rect, Ui};
 use ui::glyph::{self, Mark};
 use ui::legend::{self, LegendEntry};
-use ui::{face, panel, theme, words};
+use ui::{face, panel, space, theme, words};
 
 pub use self::rows::show_rows_tab;
 use crate::app::{Editor, PlacePick};
@@ -120,6 +120,7 @@ pub(crate) fn padded(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
         .inner_margin(egui::Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.set_min_size(ui.available_size());
+            space::starts(ui);
             add(ui);
         });
 }
@@ -300,6 +301,12 @@ fn with_legend(
     adds: impl FnOnce(&mut Editor, &mut Ui, &egui::Response, Vec<AbsentPart>),
 ) {
     let id = ui.id().with(("page", key));
+    let mut adds_at = editor.form.adds_at.take();
+    let line = id.with("adds on a line of its own");
+    if adds_at.is_none() && ui.data(|data| data.get_temp(line).unwrap_or(false)) {
+        adds_at = Some(forms::beside_adder(ui, |_| ()));
+        space::group(ui);
+    }
     let room = ui.available_rect_before_wrap();
     // The page's margin is within the view, and what widens a column is held along its edge.
     let edge = ui.clip_rect().right() - ui.style().interaction.resize_grab_radius_side;
@@ -320,7 +327,7 @@ fn with_legend(
     let mut area = egui::ScrollArea::new([clear.width() < least, true])
         .id_salt(("page", key))
         .auto_shrink([false, false]);
-    if let Some(goal) = goal {
+    if let Some(goal) = goal.or(editor.form.scroll.goal()) {
         area = area.vertical_scroll_offset(goal);
     }
     editor.form.begin_pass();
@@ -340,6 +347,7 @@ fn with_legend(
         flash_heading(ui, id, top, &headings);
         headings
     });
+    editor.form.scroll.drawn(ui, scrolled.state.offset.y);
     ui.advance_cursor_after_rect(room);
     let headings = scrolled.inner;
     let wide = scrolled.content_size.x;
@@ -356,11 +364,18 @@ fn with_legend(
         headings,
     };
     ui.data_mut(|data| data.insert_temp(id, length));
-    let legend = beside && legend_of(&mut page, id, clear);
+    if beside {
+        legend_of(&mut page, id, clear);
+    }
     let lacks = std::mem::take(&mut editor.form.page_adds);
-    let right = if legend { aside } else { clear.width() };
-    let corner = egui::pos2(clear.left() + right, clear.top());
-    if let Some((mut there, button)) = forms::corner_button(&mut page, corner, &lacks, "") {
+    if adds_at.is_none() && !lacks.is_empty() {
+        ui.data_mut(|data| data.insert_temp(line, true));
+        ui.ctx()
+            .request_discard("a page without a head has what adds to it on a line over it");
+    }
+    if let Some(corner) = adds_at
+        && let Some((mut there, button)) = forms::corner_button(&mut page, corner, &lacks, "")
+    {
         adds(editor, &mut there, &button, lacks);
     }
     if let Some(refused) = editor.form.refused_undrawn() {
@@ -455,12 +470,12 @@ fn flash_heading(ui: &Ui, id: egui::Id, top: f32, headings: &[(String, f32)]) {
 }
 
 /// Draws the legend of the page `id`, where it has more than its window shows: whether it did.
-fn legend_of(ui: &mut Ui, id: egui::Id, view: Rect) -> bool {
+fn legend_of(ui: &mut Ui, id: egui::Id, view: Rect) {
     let Some(known) = ui.data(|data| data.get_temp::<PageLength>(id)) else {
-        return false;
+        return;
     };
     if known.headings.is_empty() || !known.scrolls() {
-        return false;
+        return;
     }
     let headings = known.headings.iter().enumerate();
     let entries: Vec<LegendEntry> = headings
@@ -492,7 +507,6 @@ fn legend_of(ui: &mut Ui, id: egui::Id, view: Rect) -> bool {
         ui.data_mut(|data| data.insert_temp(id.with("goal"), goal));
         ui.ctx().request_repaint();
     }
-    true
 }
 
 /// Draws the fields of the thing at `key` whose places among them all are `stretch`, or its script

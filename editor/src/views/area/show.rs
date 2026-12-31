@@ -269,7 +269,7 @@ fn walk_list(
         return;
     };
     let mut go_to = None;
-    let opened = row.menu(ui, (None, &said), None, |ui| {
+    let opened = row.menu(ui, (Some(Mark::Warning), &said), None, |ui| {
         ui.set_min_width(240.0);
         if survey.stretch.is_some() {
             ui.label(theme::muted("Of the ground about the middle of the stage"));
@@ -315,7 +315,7 @@ fn sound_list(editor: &mut Editor, ui: &mut Ui, row: &mut FittedRow) {
     };
     let mut solo = listening.solo;
     let mut picked = None;
-    let opened = row.menu(ui, (None, &said), None, |ui| {
+    let opened = row.menu(ui, (Some(Mark::Music), &said), None, |ui| {
         ui.set_min_width(320.0);
         if rows.is_empty() {
             ui.label(theme::muted(

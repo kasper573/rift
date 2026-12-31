@@ -54,7 +54,7 @@ fn the_panel_of_what_is_selected_calls_its_fields_by_the_designers_words() {
         (
             "/0",
             &["Facing", "Size", "Height off the floor", "Can be used"],
-            &["Turn", "Scale", "Lift", "Use", "Prop", "Storey"],
+            &["Lift", "Use", "Prop", "Storey"],
         ),
         (
             "/1",

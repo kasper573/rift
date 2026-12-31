@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 use ui::egui;
+use ui::space::Spaces;
 use ui::words;
 
 use bevy::app::MainScheduleOrder;
@@ -71,8 +72,10 @@ use crate::tabs::{EditorPage, PageTabs};
 use crate::thumbs::Thumbnail;
 use crate::typed_keys::TypedKeysPlugin;
 use crate::user::{EditorSettings, UserFolder, set_aside};
+use crate::views::area::camera::CameraHand;
 use crate::views::area::viewport::ShownStep;
 use crate::views::{self, EditorCamera, EditorViews};
+use crate::visited::VisitedPlaces;
 
 #[derive(Clone, Debug, Default)]
 pub struct EditorLaunch {
@@ -453,6 +456,7 @@ fn setup_camera(mut commands: Commands) {
 fn theme_context(mut contexts: Query<&mut EguiContext, Added<PrimaryEguiContext>>) {
     for mut context in &mut contexts {
         ui::apply(context.get_mut());
+        ui::space::keep(context.get_mut(), Spaces::ROOMY);
     }
 }
 
@@ -472,6 +476,7 @@ pub struct Editor {
     write_failure: Option<String>,
     pub frame_rate: bool,
     pub tabs: PageTabs,
+    pub visited: VisitedPlaces,
     pub lists: ListPanel,
     pub search: SearchBox,
     pub messages: Messages,
@@ -555,7 +560,6 @@ impl Editor {
             work,
             under_way: WorkUnderWay::default(),
             user,
-            settings,
             shapes: SchemaShapes::load(),
             project: None,
             lock: None,
@@ -565,6 +569,7 @@ impl Editor {
             write_failure: None,
             frame_rate: false,
             tabs: PageTabs::default(),
+            visited: VisitedPlaces::default(),
             lists: ListPanel::default(),
             search: SearchBox::default(),
             messages: Messages::default(),
@@ -585,7 +590,11 @@ impl Editor {
             opens: None,
             shot: None,
             clipboard: None,
-            views: EditorViews::default(),
+            views: EditorViews {
+                camera: CameraHand::flying_at(settings.fly_speed),
+                ..EditorViews::default()
+            },
+            settings,
             play: PlayTest::default(),
             pick: None,
             busy: Default::default(),
@@ -776,6 +785,7 @@ impl Editor {
         self.closes_once_done = None;
         self.write_failure = None;
         self.tabs = PageTabs::default();
+        self.visited = VisitedPlaces::default();
         self.messages = Messages::default();
         self.unseen_acts = None;
         self.unseen_deletions.clear();

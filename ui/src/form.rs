@@ -6,7 +6,7 @@ use egui::{Color32, RichText, Ui, Vec2};
 
 use crate::face;
 use crate::face::{Face, TextRole};
-use crate::{ink, sheet, theme};
+use crate::{ink, sheet, space, theme};
 
 pub(crate) const KEY_WIDTH: f32 = 96.0;
 
@@ -95,14 +95,14 @@ pub fn divider(ui: &mut Ui, text: impl Into<String>) {
     let width = crate::paint::text_size(ui.ctx(), &text, TextRole::Small.font_id()).x;
     let gap = ui.spacing().item_spacing.x;
     let lead = ((ui.available_width() - width) / 2.0 - gap).max(0.0);
-    ui.add_space(4.0);
+    space::group(ui);
     ui.horizontal(|ui| {
         hairline(ui, lead);
         caption(ui, text, ink::INK2);
         let rest = ui.available_width();
         hairline(ui, rest);
     });
-    ui.add_space(4.0);
+    space::group(ui);
 }
 
 fn hairline(ui: &mut Ui, width: f32) {

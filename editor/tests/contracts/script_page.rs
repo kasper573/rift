@@ -1009,7 +1009,7 @@ fn a_script_goes_with_its_cross_and_has_the_window_while_asked() {
 /// the game's own, and reads it from what hands it on once it is picked.
 #[test]
 fn a_step_takes_an_input_wherever_it_takes_a_thing_of_the_inputs_kind() {
-    for (table, takes, word, body, field, fitting) in [
+    let cases = [
         (
             "command",
             "item",
@@ -1035,9 +1035,10 @@ fn a_step_takes_an_input_wherever_it_takes_a_thing_of_the_inputs_kind() {
             &["what"],
         ),
         ("routine", "sound", "sound", json!({}), "sound", &["what"]),
-    ] {
-        let scratch = tempfile::tempdir().expect("scratch");
-        let (begins, inputs) = if table == "command" {
+    ];
+    let mut game = support::game().resource("ore", 10);
+    for (table, takes, word, body, ..) in &cases {
+        let (begins, mut thing) = if *table == "command" {
             let shown = json!({ "name": "shown", "takes": "item" });
             let what = json!({ "name": "what", "takes": takes });
             ("when_sent", json!({ "inputs": [shown, what] }))
@@ -1047,16 +1048,16 @@ fn a_step_takes_an_input_wherever_it_takes_a_thing_of_the_inputs_kind() {
                 json!({ "asks": { "what": { "takes": takes } } }),
             )
         };
-        let mut thing = inputs;
         thing["script"] = script(json!({
             begins: { begins: {}, "to": { "next": word } },
-            word: { word: body },
+            *word: { *word: body },
         }));
-        let game = support::game()
-            .resource("ore", 10)
-            .row(table, "asks", thing);
-        let mut editor = support::open_as_is(game, &scratch);
-        let mut page = Page::of(&mut editor, table, "asks");
+        game = game.row(table, word, thing);
+    }
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open_as_is(game, &scratch);
+    for (table, takes, word, _, field, fitting) in cases {
+        let mut page = Page::of(&mut editor, table, word);
         page.pick_node(&mut editor, word);
         page.click_on(&mut editor, "Choose…");
         let open = page.picker.as_ref().expect("the list of what it takes");

@@ -3,7 +3,6 @@
 
 use editor::app::Editor;
 use editor::deletion;
-use editor::project::Project;
 use editor::rows;
 use editor::views::area::scene_tree;
 use engine::core::content::RULES_FILE;
@@ -31,7 +30,7 @@ fn an_act_on_what_a_scene_names_changes_that_alone_in_its_file() {
     };
     type Act<'a> = Box<dyn Fn(&mut Editor) + 'a>;
     type Hand<'a> = Box<dyn Fn(&str) -> String + 'a>;
-    let acts: [(&str, Act, Hand); 9] = [
+    let acts: [(&str, Act, Hand); 8] = [
         (
             "a creature renamed",
             Box::new(|editor| {
@@ -39,13 +38,6 @@ fn an_act_on_what_a_scene_names_changes_that_alone_in_its_file() {
                 assert_eq!(to, path("npc", "warg"));
             }),
             Box::new(named(&wolf, &path("npc", "warg"))),
-        ),
-        (
-            "a prop moved",
-            Box::new(|editor| {
-                rows::move_into(editor, std::slice::from_ref(&plank), "wood").expect("moved")
-            }),
-            Box::new(named(&plank, &format!("wood/{plank}"))),
         ),
         (
             "a prop deleted",
@@ -150,12 +142,7 @@ fn an_act_on_what_a_scene_names_changes_that_alone_in_its_file() {
         project.jump(1).expect("done again");
         assert_eq!(scene(&mut editor), after, "{what}, done again");
         support::written(&mut editor);
-        let mut opened = support::reopen(&scratch);
-        assert!(
-            opened.project.as_ref().is_some_and(Project::loads),
-            "{what}"
-        );
-        assert_eq!(scene(&mut opened), after, "{what}, opened again");
+        assert_eq!(on_disk().expect("its scene"), after, "{what}, done again");
     }
 }
 

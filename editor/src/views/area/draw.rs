@@ -1,8 +1,7 @@
 //! Drawing on the stage: one rule for every card. A card is held, the pointer carries a ghost of
 //! what the next gesture lays at its real size with a label that says the result in words, and a
 //! click puts one here while a drag draws it from here to there, each as one step. Ctrl takes
-//! away, Shift adds to what stands, Alt goes off the snap, and the less and more keys set the
-//! card's amount.
+//! away, Shift adds to what stands, and the less and more keys set the card's amount.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -54,11 +53,8 @@ pub struct Gesture {
     pub storey: Storey,
     /// The storey worked on as the button went down, where steps have their first end.
     pub from_storey: Storey,
-    /// Shift: add to what stands.
     pub adds: bool,
-    /// Ctrl: take away what the card in hand lays.
     pub take_away: bool,
-    /// Alt: off the snap.
     pub unsnapped: bool,
     /// The way the screen runs from left to right over the ground, which a length a click lays
     /// follows.
@@ -520,7 +516,6 @@ impl Drawing {
 /// How far apart the points of a drag that follows the pointer are taken, in metres.
 const STROKE_STEP: f64 = 1.0;
 
-/// Whether Shift, Ctrl and Alt are held: adding to what stands, taking away, and off the snap.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Held {
     pub adds: bool,
@@ -529,12 +524,12 @@ pub struct Held {
 }
 
 impl Held {
-    pub fn of(input: &egui::InputState) -> Held {
-        Held {
+    pub fn over(frame: &AreaFrame) -> Held {
+        frame.response.ctx.input(|input| Held {
             adds: EditorKey::ExtendSelection.held(input),
             take_away: EditorKey::ToggleSelection.held(input),
-            unsnapped: EditorKey::Unsnapped.held(input),
-        }
+            unsnapped: frame.unsnapped,
+        })
     }
 }
 
@@ -589,7 +584,7 @@ pub fn input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame
         return;
     }
     let response = frame.response;
-    let held = ui.input(Held::of);
+    let held = Held::over(frame);
     let at = |ground: Pos<Meters>| snap(ground, held.unsnapped);
     let primary = egui::PointerButton::Primary;
     let steps = is_steps(frame, &kind);
@@ -1032,7 +1027,7 @@ fn pending(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<(Kind, 
     if kind.strokes() {
         return Some((kind, None));
     }
-    let held = frame.response.ctx.input(Held::of);
+    let held = Held::over(frame);
     let Some(pointer) = frame.at().map(|ground| snap(ground, held.unsnapped)) else {
         return Some((kind, None));
     };
@@ -1134,7 +1129,7 @@ pub fn said(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<GhostS
     let (kind, gesture) = pending(editor, view_key, frame)?;
     frame.at()?;
     let view = editor.views.area.view(view_key);
-    let held = frame.response.ctx.input(Held::of);
+    let held = Held::over(frame);
     let amount = (view.drawing.set)
         .amount_of(&kind, &frame.content, &frame.reader)
         .map(|amount| amount.at(view.drawing.set.notches));
@@ -1211,7 +1206,7 @@ pub fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: 
         super::tools::brush_overlay(editor, painter, view_key, frame, &kind);
         return;
     }
-    let held = painter.ctx().input(Held::of);
+    let held = Held::over(frame);
     let Some(pointer) = frame.at().map(|ground| snap(ground, held.unsnapped)) else {
         return;
     };
@@ -1396,7 +1391,7 @@ fn gesture_outline(frame: &AreaFrame, kind: &Kind, gesture: &Gesture) -> Vec<Vec
 
 /// The hollow round the ground under the pointer, where the held liquid's ghost has found it.
 fn hollow_under(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<Arc<Hollow>> {
-    let held = frame.response.ctx.input(Held::of);
+    let held = Held::over(frame);
     let at = snap(frame.at()?, held.unsnapped);
     let view = editor.views.area.view(view_key);
     view.liquid

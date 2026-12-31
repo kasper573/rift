@@ -7,7 +7,7 @@ use egui::{Id, Label, Rect, Sense, Ui, WidgetInfo, WidgetType};
 use crate::face;
 use crate::field::{Beside, FieldRoom, FieldState, beside_of};
 use crate::glyph::{self, Mark};
-use crate::{controls, ink, sheet, theme};
+use crate::{controls, ink, sheet, space, theme};
 
 pub struct FoldCard<'a> {
     pub id: Id,
@@ -237,6 +237,6 @@ pub fn within<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     let down = shown.response.rect.y_range();
     let line = egui::Stroke::new(1.0, ink::INK3);
     ui.painter().vline(room.left() + LINE, down, line);
-    ui.add_space(6.0);
+    space::group(ui);
     shown.inner
 }

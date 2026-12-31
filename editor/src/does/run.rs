@@ -10,7 +10,7 @@ use engine::systems::area::prop::PropDef;
 use engine::systems::item::ItemDef;
 use serde_json::Value;
 use ui::egui::{self, Id, Rect, Ui, Vec2};
-use ui::{controls, form, sheet};
+use ui::{controls, form, sheet, space};
 
 use super::script::{node_at, node_of};
 use crate::app::Editor;
@@ -136,6 +136,9 @@ pub(crate) fn player(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, p
             title: PREVIEW.to_owned(),
             rect: Rect::from_min_max(top, ui.min_rect().max),
         });
+    }
+    if place == PlayerPlace::UnderPreview {
+        space::group(ui);
     }
     let Some(owner) = played.owner() else {
         form::hint(

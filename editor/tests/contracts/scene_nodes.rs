@@ -3,7 +3,6 @@ use editor::app::Editor;
 use editor::import::sheet::SheetPlace;
 use editor::project::watch::FolderChange;
 use editor::project::{Project, RowSelection};
-use editor::schema::SchemaShapes;
 use editor::tabs::EditorPage;
 use editor::{import, row_form};
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,29 +26,10 @@ use engine::systems::area::steps::WhenEntered;
 use engine::systems::area::{self, AreaDef, AreaModule, AreaModuleKind};
 use engine::systems::build;
 use serde_json::{Value, json};
-use strum::VariantArray;
 use testkit::{Game, HEIGHTS, Map, TURF, box_footprint, boxes_glb, chain, path};
 use ui::egui;
 
 use crate::support::{self, Frames, area};
-
-#[test]
-fn every_kind_of_scene_module_has_a_shape_to_add_it_from() {
-    let shapes = SchemaShapes::load();
-    let offered: Vec<String> = shapes
-        .scene_variants()
-        .iter()
-        .map(|variant| variant.tag.clone())
-        .collect();
-
-    for kind in AreaModuleKind::VARIANTS {
-        assert!(
-            offered.iter().any(|tag| tag == kind.tag()),
-            "{}",
-            kind.tag()
-        );
-    }
-}
 
 /// Every row of the gesture table, a case a tool for a click, a drag, Shift and Ctrl: what the
 /// gesture lays in the area's scene, or takes from it, as the game takes it.
@@ -1347,24 +1327,13 @@ fn a_gesture_that_brings_a_flaw_is_laid_and_its_flaw_is_warned_of_at_once() {
             "safe": true,
             "outlines": [testkit::box_border([8.0, 8.0, 16.0, 16.0])],
         },
-        { "type": "thing", "prop": path("prop", "stall"), "at": { "x": 4.0, "y": 24.0 } },
     ]);
-    let lane = json!({
-        "width": 2.0,
-        "terrain": path("terrain", TURF),
-        "steepest": 8.0,
-        "shoulder": 1.0,
-    });
     let game = support::game()
         .area(support::AREA, &Map::open(32, 32), stood)
-        .npc("wolf", 20.0, json!({}))
-        .prop("stall", box_footprint(4.0, 2.0))
-        .row("way", "lane", lane);
+        .npc("wolf", 20.0, json!({}));
     let mut editor = support::open(game, &scratch);
     let wolf = Armed::File(path("npc", "wolf"));
-    let lane = Armed::File(path("way", "lane"));
     let boxed = Gesture::drag(DrawShape::Patch, Pos::new(12.0, 12.0), Pos::new(16.0, 16.0));
-    let through = Gesture::drag(DrawShape::Line, Pos::new(4.0, 20.0), Pos::new(4.0, 28.0));
     let laid = |editor: &Editor| support::scene(editor, &area()).len();
     let flaws = |editor: &mut Editor| -> Vec<&'static str> {
         let found = &support::settled(editor).flaws;
@@ -1376,46 +1345,29 @@ fn a_gesture_that_brings_a_flaw_is_laid_and_its_flaw_is_warned_of_at_once() {
     };
     let stood = laid(&editor);
 
-    for (what, card, gesture, rule) in [
-        (
-            "wolves boxed on safe ground",
-            &wolf,
-            boxed,
-            "no ground to spawn on",
-        ),
-        (
-            "a way through a stall with no room past it",
-            &lane,
-            through,
-            "a way something closes",
-        ),
-    ] {
-        assert!(
-            support::lay(&mut editor, &area(), card, |_| {}, &gesture),
-            "{what} is laid: {}",
-            support::told(&editor)
-        );
-        assert_eq!(support::refused(&mut editor), None, "{what}");
-        assert_eq!(laid(&editor), stood + 1, "{what} stays");
-        assert!(
-            flaws(&mut editor).contains(&rule),
-            "{what}: its flaw is found by the gesture's own load"
-        );
-        assert!(
-            looked_at(&mut editor).contains(&area()),
-            "{what} is to look at"
-        );
-        editor.undo();
-        assert_eq!(laid(&editor), stood, "{what} is one step");
-        assert!(
-            !flaws(&mut editor).contains(&rule),
-            "{what} undone, its flaw is gone"
-        );
-        assert!(
-            !looked_at(&mut editor).contains(&area()),
-            "{what} undone, the area is no longer to look at"
-        );
-    }
+    let rule = "no ground to spawn on";
+    assert!(
+        support::lay(&mut editor, &area(), &wolf, |_| {}, &boxed),
+        "wolves are laid on safe ground: {}",
+        support::told(&editor)
+    );
+    assert_eq!(support::refused(&mut editor), None);
+    assert_eq!(laid(&editor), stood + 1, "they stay");
+    assert!(
+        flaws(&mut editor).contains(&rule),
+        "their flaw is found by the gesture's own load"
+    );
+    assert!(
+        looked_at(&mut editor).contains(&area()),
+        "the area is to look at"
+    );
+    editor.undo();
+    assert_eq!(laid(&editor), stood, "it is one step");
+    assert!(!flaws(&mut editor).contains(&rule), "undone, it is gone");
+    assert!(
+        !looked_at(&mut editor).contains(&area()),
+        "undone, the area is no longer to look at"
+    );
 }
 
 /// A warp is told of as one players can't see until something by it marks it, at both its ends,

@@ -11,7 +11,7 @@ use ui::field::{Choice, FieldRow, FieldState};
 use ui::glyph::Mark;
 use ui::input::{NumberField, SliderField};
 use ui::list_row::RowMarks;
-use ui::{controls, face, field as control, list_row, tab_stop, theme};
+use ui::{controls, face, field as control, list_row, space, tab_stop, theme};
 
 use super::spells::{self, LASTS, SpellsView};
 use crate::forms::{self, FormChange, FormCx, PageTerms, Standing};
@@ -64,7 +64,7 @@ fn show(ui: &mut Ui, cx: &mut FormCx, spells: &mut Vec<Spell>, at: &str) -> Form
     });
     forms::headed(ui, cx, "What follows");
     changed |= follows(ui, cx, spells, chosen, &spell_at);
-    ui.add_space(6.0);
+    space::group(ui);
     changed
 }
 

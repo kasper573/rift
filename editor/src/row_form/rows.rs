@@ -8,7 +8,7 @@ use serde_json::Value;
 use ui::egui::{self, Rect, Ui, Vec2};
 use ui::field::BACK_TO_INHERITED;
 use ui::glyph::Mark;
-use ui::{controls, ends, face, form, theme};
+use ui::{controls, ends, face, form, space, theme};
 
 use super::{act, categories, in_a_box, take_file, with_legend};
 use crate::app::Editor;
@@ -85,7 +85,7 @@ fn head(editor: &mut Editor, ui: &mut Ui, table: &str, keys: &[String], edited: 
             )
         })
         .inner;
-    ui.add_space(8.0);
+    space::group(ui);
     shown::several(
         ui.ctx(),
         ShownSeveral {

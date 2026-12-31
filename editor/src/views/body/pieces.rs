@@ -13,7 +13,7 @@ use serde_json::Value;
 use ui::draft::{clear_draft, draft_of, set_draft};
 use ui::egui::{self, Rect, Sense, Stroke, Ui, Vec2};
 use ui::input::InputField;
-use ui::{controls, drag, face, form, input, list_row, menu, theme, words};
+use ui::{controls, drag, face, form, input, list_row, menu, space, theme, words};
 
 use super::page::{standing, told, with_page};
 use crate::app::Editor;
@@ -56,7 +56,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef) 
         Some((held, piece)) => piece_fields(editor, ui, key, body, (&group, &piece, held)),
         None => group_fields(editor, ui, key, &group, of),
     }
-    ui.add_space(8.0);
+    space::group(ui);
 }
 
 /// Gives the body at `key` a group of pieces called `name`, for the part of the body of that name.

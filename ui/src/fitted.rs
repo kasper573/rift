@@ -8,6 +8,8 @@ use egui::{
 use crate::glyph::Mark;
 use crate::{controls, menu};
 
+const FEWEST_WORDS: f32 = 76.0;
+
 /// The controls of a row whose words are cut short where the row has no room for them all.
 pub struct FittedRow {
     /// What the pass before found.
@@ -93,22 +95,20 @@ impl FittedRow {
         contents: impl FnOnce(&mut Ui) -> R,
     ) -> InnerResponse<Option<R>> {
         let cut = self.cut_to();
+        let whole = menu::MenuButton::whole_width(ui, said, mark);
         let mut button = menu::MenuButton::new(said);
-        if let Some(width) = cut {
-            button = button.width(width);
-        }
-        // A button cut short gives its mark's room to its words.
-        let mut left_out = 0.0;
+        // A button cut short gives its mark's room to its words, until too few of them would be left.
         match (mark, cut) {
+            (Some(mark), Some(width)) if width < FEWEST_WORDS => button = button.mark_alone(mark),
             (Some(mark), None) => button = button.marked(mark),
-            (Some(mark), Some(_)) => left_out = menu::MenuButton::mark_room(ui, mark),
-            (None, _) => {}
+            (_, Some(width)) => button = button.width(width),
+            (None, None) => {}
         }
         if let Some(card) = card {
             button = button.card(card);
         }
         let mut shown = button.show(ui, contents);
-        shown.response = self.placed(shown.response, cut, said, left_out);
+        shown.response = self.placed(shown.response, cut, said, whole);
         shown
     }
 
@@ -158,7 +158,8 @@ impl FittedRow {
             }
             None => ui.add(label.extend()),
         };
-        self.placed(response, cut, said, 0.0)
+        let whole = (response.intrinsic_size()).map_or(response.rect.width(), |size| size.x);
+        self.placed(response, cut, said, whole)
     }
 
     /// How wide the control laid next is cut to: none where it shows whole.
@@ -169,18 +170,9 @@ impl FittedRow {
             .then_some(self.fit.widest)
     }
 
-    /// Counts what was laid, `left_out` of whose width it stands without.
-    fn placed(
-        &mut self,
-        response: Response,
-        cut: Option<f32>,
-        said: &str,
-        left_out: f32,
-    ) -> Response {
-        let stands = response.rect.width();
-        let whole = response.intrinsic_size().map_or(stands, |size| size.x);
-        self.whole.push(whole + left_out);
-        self.taken += stands;
+    fn placed(&mut self, response: Response, cut: Option<f32>, said: &str, whole: f32) -> Response {
+        self.whole.push(whole);
+        self.taken += response.rect.width();
         if cut.is_some() {
             response.on_hover_text(said)
         } else {

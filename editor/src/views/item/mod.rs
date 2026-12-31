@@ -18,6 +18,7 @@ use engine::systems::item::{self, CARD_SIZE, ICON_SIZE, ItemDef, Wear, widget};
 use engine::systems::messages;
 use ui::egui::{self, Ui, Vec2};
 use ui::field;
+use ui::space;
 
 use super::stage::{self, StageState};
 use crate::app::Editor;
@@ -69,7 +70,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
                 page = PreviewFace::Card;
             }
             editor.views.item.view_mut(key).page = page;
-            ui.add_space(4.0);
+            space::group(ui);
             run::player_at_foot(editor, ui, ItemDef::TABLE, key);
             let size = ui.available_size();
             run::seen(
@@ -118,7 +119,7 @@ fn unfit(editor: &mut Editor, ui: &mut Ui, key: &str) {
             ),
             None => format!("Its {} doesn't read as a picture", check.field),
         };
-        ui.add_space(6.0);
+        space::group(ui);
         field::refusal(ui, &said);
     }
 }

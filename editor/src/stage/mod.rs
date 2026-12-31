@@ -29,7 +29,7 @@ use crate::app::Editor;
 use crate::project::Project;
 use crate::thumbs::ProjectImages;
 use crate::views::area::camera::{AreaCanvas, OrbitCamera};
-use crate::views::area::viewport::{Ghost, PlayedEffect, PlayedOn, StandingActor};
+use crate::views::area::viewport::{EffectRound, Ghost, PlayedEffect, PlayedOn, StandingActor};
 use crate::views::stage::{self as view_stage, StagePicture, StageShot, StageStands, StageState};
 use crate::views::steps::run::RunOwner;
 
@@ -82,7 +82,8 @@ impl PosedActor {
     }
 }
 
-/// An effect played over and over on the scene, held where `at` says of its run.
+/// An effect played on the scene, held where `at` says of its run: over and over, or once where it is
+/// one `round`.
 #[derive(Clone, PartialEq)]
 pub struct PosedVfx {
     pub effect: VfxId,
@@ -94,6 +95,7 @@ pub struct PosedVfx {
     pub inside: Option<VfxId>,
     pub params: VfxParams,
     pub at: Seconds,
+    pub round: Option<EffectRound>,
 }
 
 /// A scene the game's mechanics play out in a live world.
@@ -155,13 +157,18 @@ fn show_live(
         view_stage::placeholder(&painter, rect, "Loading the game…");
         return None;
     };
+    let rounds = editor.views.toggles.rounds;
     let stages = &mut editor.views.stage;
     stages.shown.insert(key.to_owned());
     let live = match stages.live.remove(key) {
         Some(live) if live.plays(scenario, generation) => Ok(live),
         _ => LiveWorld::build(&content, scenario, (generation, now)),
     };
-    let mut live = match live {
+    let played = live.and_then(|mut live| {
+        live.play(&content, rounds, now)?;
+        Ok(live)
+    });
+    let mut live = match played {
         Ok(live) => live,
         Err(why) => {
             let size = size(ui);
@@ -169,7 +176,6 @@ fn show_live(
             return None;
         }
     };
-    live.step(now);
     let shown = live.shown();
     let refused = live.refused.clone();
     let framed = live.framed;
@@ -353,6 +359,7 @@ pub(crate) fn shot(content: &Content, picture: Arc<Picture>, posed: PosedScene) 
             }
         }),
         at: posed.at,
+        round: posed.round,
     });
     StageShot {
         cast: actors

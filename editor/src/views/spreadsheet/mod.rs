@@ -28,7 +28,7 @@ use ui::grid::{Grid, GridAct, GridCell, GridColumn, GridRange, GridRows, GridSho
 use ui::input::{self, InputField};
 use ui::link::LinkPress;
 use ui::menu::SteadyPopup;
-use ui::{controls, ends, face, field, form, menu, words};
+use ui::{controls, ends, face, field, form, menu, space, words};
 
 use self::columns::{CellHolds, ColumnSource, SpreadsheetColumn, USED_BY, two_places};
 use self::formula::{Formula, TableColumns};
@@ -236,7 +236,7 @@ fn head(editor: &mut Editor, ui: &mut Ui, table: &str, sheet: &SheetShown, view:
             },
         );
     });
-    ui.add_space(6.0);
+    space::group(ui);
 }
 
 const COLUMNS_WIDTH: f32 = 300.0;
@@ -380,7 +380,7 @@ fn formula_box(
     if let Some(refused) = &draft.refused {
         field::refusal(ui, refused);
     }
-    ui.add_space(6.0);
+    space::group(ui);
     if keeps {
         editor.views.spreadsheet.view_or_default(table).formula = Some(draft);
     }
@@ -1650,7 +1650,7 @@ fn foot_line(
         }
     }
     shown::table(ui.ctx(), |shown| shown.foot = Some(said.clone()));
-    ui.add_space(6.0);
+    space::group(ui);
     ui.horizontal(|ui| {
         ends::show(
             ui,

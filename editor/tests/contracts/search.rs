@@ -169,6 +169,20 @@ fn a_thing_is_found_by_its_name_and_its_kind_and_never_by_its_file_the_start_of_
         found.is_empty(),
         "no designer reads where a row was made: {found:?}"
     );
+    let file = default_file("item");
+    for typed in ["default", "item", &file] {
+        for answer in self::found(&editor, typed)
+            .into_iter()
+            .flat_map(|group| group.answers)
+        {
+            let at = match &answer.leads {
+                SearchLead::Page(page) => page.file(),
+                SearchLead::At(place) => Some(place.file.clone()),
+                SearchLead::Field(_) | SearchLead::Command(_) => None,
+            };
+            assert_ne!(at.as_ref(), Some(&file), "{typed} finds {}", answer.name);
+        }
+    }
 }
 
 #[test]
@@ -526,23 +540,4 @@ fn a_scene_read_for_a_search_is_not_kept_as_parsed() {
     search::read_now(&mut editor);
     let project = editor.project.as_ref().expect("a game");
     assert!(!project.files.json_at_hand(&project.work, &scene));
-}
-
-#[test]
-fn a_default_file_is_no_answer() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let editor = open(&scratch);
-    let file = default_file("item");
-    for typed in ["default", "item", "price", &file] {
-        for group in found(&editor, typed) {
-            for answer in group.answers {
-                let at = match &answer.leads {
-                    SearchLead::Page(page) => page.file(),
-                    SearchLead::At(place) => Some(place.file.clone()),
-                    SearchLead::Field(_) | SearchLead::Command(_) => None,
-                };
-                assert_ne!(at.as_ref(), Some(&file), "{typed} finds {}", answer.name);
-            }
-        }
-    }
 }

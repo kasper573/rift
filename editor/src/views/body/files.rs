@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use engine::systems::actor::body::BodyDef;
 use ui::egui::Ui;
-use ui::{face, words};
+use ui::{face, space, words};
 
 use crate::app::Editor;
 use crate::import::returning;
@@ -69,7 +69,7 @@ pub(super) fn cards(editor: &mut Editor, ui: &mut Ui, body: &BodyDef) {
             waiting,
             if waiting == 1 { "was" } else { "were" }
         )));
-        ui.add_space(8.0);
+        space::group(ui);
     }
 }
 

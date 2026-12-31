@@ -10,7 +10,7 @@ use engine::systems::area::{AreaModuleKind, Picture};
 use ui::egui::{self, Pos2, Sense, Stroke, Ui, Vec2};
 use ui::{drag, theme};
 
-use super::super::area::camera::{self, AreaCanvas, OrbitCamera};
+use super::super::area::camera::{self, AreaCanvas, CameraFreedom, CameraRoom, OrbitCamera};
 use super::super::area::overlays::module_color;
 use super::super::area::shapes::draw_footprint;
 use super::super::stage;
@@ -48,13 +48,13 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, size: Ve
     stage::show_picture(editor, ui, &painter, rect, &view_key);
     let bounds = super::model_bounds(editor, key);
     let view = editor.views.prop.views.view_mut(key);
-    camera::navigate(
-        ui,
-        &response,
-        &mut view.top,
-        rect.height(),
-        camera::STAGE_FARTHEST,
-    );
+    let room = CameraRoom {
+        area: &picture.area,
+        height: rect.height(),
+        farthest: camera::STAGE_FARTHEST,
+        freedom: CameraFreedom::FromAbove,
+    };
+    (editor.views.camera).navigate(ui, &response, &mut view.top, room);
     view.top.top_down();
     let camera = view.top;
     let canvas = AreaCanvas::new(rect, camera, picture.area.clone());

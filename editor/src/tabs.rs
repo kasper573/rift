@@ -1,5 +1,4 @@
-//! The pages open in the window: a list of tabs, each showing one page with its way back and
-//! forward to those it showed before and after it.
+//! The pages open in the window: a list of tabs, each showing one page.
 
 use engine::core::audio::playback::SfxDef;
 use engine::core::content::{
@@ -20,11 +19,13 @@ use ui::words;
 
 use crate::app::Editor;
 use crate::icons::{self, KindIcon};
+use crate::landing::PageScroll;
 use crate::lists::{self, EditorList};
 use crate::names::title_of_file;
 use crate::project::{ProjectFiles, RowSelection};
 use crate::rules;
 use crate::user::RememberedGame;
+use crate::visited::{Visit, VisitedPlaces};
 
 /// What a tab shows.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -335,7 +336,7 @@ impl EditorPage {
     }
 
     /// What is selected as the page opens: the thing it is about.
-    fn selection(&self) -> RowSelection {
+    pub(crate) fn selection(&self) -> RowSelection {
         match self {
             EditorPage::Rows { table, keys } => RowSelection::rows(table, keys.clone()),
             EditorPage::Asset { path } => RowSelection::row("asset", path),
@@ -365,11 +366,16 @@ pub struct PageTabs {
     front: usize,
     /// Whether the page opened next gets a tab of its own.
     next_apart: bool,
+    made: u64,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TabId(u64);
 
 /// A tab: the page it shows, and the one before that.
 #[derive(Clone, Debug)]
 pub struct PageTab {
+    id: TabId,
     shown: PageStop,
     /// The page the one shown was opened from, which it gives its place back to once what it is
     /// about is gone.
@@ -393,8 +399,9 @@ impl PageStop {
 }
 
 impl PageTab {
-    fn showing(page: EditorPage) -> PageTab {
+    fn showing(id: TabId, page: EditorPage) -> PageTab {
         PageTab {
+            id,
             shown: PageStop::at(page),
             before: None,
         }
@@ -411,11 +418,21 @@ impl PageTabs {
         let pages = paths
             .iter()
             .filter_map(|path| EditorPage::of_file(files, path));
-        PageTabs {
-            tabs: pages.map(PageTab::showing).collect(),
-            front: 0,
-            next_apart: false,
+        let mut tabs = PageTabs::default();
+        for page in pages {
+            let id = tabs.new_id();
+            tabs.tabs.push(PageTab::showing(id, page));
         }
+        tabs
+    }
+
+    fn new_id(&mut self) -> TabId {
+        self.made += 1;
+        TabId(self.made)
+    }
+
+    pub(crate) fn front_tab(&self) -> Option<TabId> {
+        self.tabs.get(self.front).map(|tab| tab.id)
     }
 
     /// The files the pages shown are about, in the tabs' order.
@@ -474,9 +491,29 @@ impl PageTabs {
 
     /// Shows `page` in a tab of its own, after the one in front and brought before it.
     fn open_apart(&mut self, page: EditorPage) {
+        let id = self.new_id();
+        self.open_as(id, page);
+    }
+
+    fn open_as(&mut self, id: TabId, page: EditorPage) {
         let at = (self.front + 1).min(self.tabs.len());
-        self.tabs.insert(at, PageTab::showing(page));
+        self.tabs.insert(at, PageTab::showing(id, page));
         self.front = at;
+    }
+
+    fn show_in(&mut self, id: TabId, page: EditorPage) {
+        let is_its = |tab: &PageTab| tab.id == id;
+        let shows = |tab: &PageTab| *tab.page() == page;
+        let open = (self.tabs.iter().position(|tab| is_its(tab) && shows(tab)))
+            .or_else(|| self.tabs.iter().position(shows));
+        if let Some(open) = open {
+            self.front = open;
+        } else if let Some(its) = self.tabs.iter().position(is_its) {
+            self.front = its;
+            self.tabs[its].shown = PageStop::at(page);
+        } else {
+            self.open_as(id, page);
+        }
     }
 
     fn close(&mut self, index: usize) {
@@ -525,18 +562,29 @@ impl Editor {
     /// Shows `page` in the tab after the one in front, which stays there.
     pub(crate) fn open_page_behind(&mut self, page: EditorPage) {
         let at = (self.tabs.front + 1).min(self.tabs.len());
-        self.tabs.tabs.insert(at, PageTab::showing(page));
+        let id = self.tabs.new_id();
+        self.tabs.tabs.insert(at, PageTab::showing(id, page));
     }
 
     /// Shows `page` in place of the one in front, which it goes on from.
     pub(crate) fn turn_page_into(&mut self, page: EditorPage) {
         self.leave_page();
+        let visit = match self.tabs.in_front() {
+            Some(EditorPage::Rows { .. }) => Visit::InPlaceOfTheLast,
+            _ => Visit::Anew,
+        };
         let front = self.tabs.front;
         match self.tabs.tabs.get_mut(front) {
             Some(tab) => tab.shown = PageStop::at(page),
             None => self.tabs.open_apart(page),
         }
-        self.arrive();
+        self.arrive_by(visit);
+    }
+
+    pub(crate) fn show_page_in(&mut self, tab: TabId, page: EditorPage) {
+        self.leave_page();
+        self.tabs.show_in(tab, page);
+        self.arrive_by(Visit::Again);
     }
 
     pub fn open_page_apart(&mut self, page: EditorPage) {
@@ -580,7 +628,10 @@ impl Editor {
                 self.tabs.front = self.tabs.front.min(index);
             }
             TabsClosed::Others(_) => {}
-            TabsClosed::All => self.tabs = PageTabs::default(),
+            TabsClosed::All => {
+                self.tabs.tabs.clear();
+                self.tabs.front = 0;
+            }
         }
         self.arrive();
     }
@@ -599,6 +650,7 @@ impl Editor {
     }
 
     pub(crate) fn close_pages(&mut self, gone: impl Fn(&EditorPage) -> bool) {
+        self.visited.drop_pages(&gone);
         let shown = self.tabs.in_front().cloned();
         self.tabs.drop_pages(gone);
         if self.tabs.in_front() != shown.as_ref() {
@@ -608,6 +660,7 @@ impl Editor {
 
     /// Gives every page of every tab the new identity `renamed` answers for it, if any.
     pub fn rename_pages(&mut self, renamed: impl Fn(&EditorPage) -> Option<EditorPage>) {
+        self.visited.rename_pages(&renamed);
         let tabs = self.tabs.tabs.iter_mut();
         for stop in tabs.flat_map(|tab| std::iter::once(&mut tab.shown).chain(&mut tab.before)) {
             if let Some(fresh) = renamed(&stop.page) {
@@ -631,6 +684,7 @@ impl Editor {
             .remembered()
             .map(|game| PageTabs::of_files(&project.files, &game.tabs))
             .unwrap_or_default();
+        self.visited = VisitedPlaces::default();
         if let Some(area) = begins {
             self.tabs.open(area);
         }
@@ -658,6 +712,7 @@ impl Editor {
 
     /// Keeps what is selected on the page in front, for when its tab is in front again.
     fn leave_page(&mut self) {
+        self.note_where_it_stands();
         if let Some(tab) = self.tabs.tabs.get_mut(self.tabs.front) {
             tab.shown.selection = RowSelection::clone(&self.selection);
         }
@@ -665,11 +720,17 @@ impl Editor {
 
     /// Selects what was selected on the page now in front, and has the list panel follow it.
     pub(crate) fn arrive(&mut self) {
+        self.arrive_by(Visit::Anew);
+    }
+
+    fn arrive_by(&mut self, visit: Visit) {
         self.form.landing.leave();
+        self.form.scroll = PageScroll::default();
         let front = self.tabs.tabs.get(self.tabs.front);
         let selected = front.map(|tab| tab.shown.selection.clone());
         self.select(selected.unwrap_or_default());
         lists::follow_page(self);
+        self.visit(None, visit);
     }
 }
 

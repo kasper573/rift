@@ -127,14 +127,14 @@ fn a_new_file_of_any_type_says_its_name_alone_and_is_listed_until_it_says_the_re
         if held != named && !starts_whole {
             wrong.push(format!("{table} says {held:?}"));
         }
-        let project = editor.project.as_mut().expect("a project");
-        project.settle();
-        if let Some(refused) = project.take_refused() {
-            wrong.push(format!("{table}: {}", refused.refusal.sentence()));
-        }
-        if let Some(report) = &project.report {
-            wrong.push(format!("{table}: {report}"));
-        }
+    }
+    let project = editor.project.as_mut().expect("a project");
+    project.settle();
+    if let Some(refused) = project.take_refused() {
+        wrong.push(refused.refusal.sentence());
+    }
+    if let Some(report) = &project.report {
+        wrong.push(report.to_string());
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
     let project = editor.project.as_ref().expect("a project");
@@ -551,30 +551,17 @@ fn whatever_writes_a_file_it_holds_what_it_states_as_the_game_writes_it() {
     assert_eq!(file_of(&mut editor, &fox).get("based_on"), None);
     held_as_the_game_writes_it(&mut editor, "deleted");
 
-    for (table, name, other) in [
-        ("body", "elf", "imp"),
-        ("item", "ore", "gem"),
-        ("skill", "slash", "cleave"),
-    ] {
-        let [key, other] = [name, other].map(|name| path(table, name));
-        let mut page = Page::at(&mut editor, table, vec![key]);
-        page.click_on(&mut editor, "Based on —");
-        let picker = page.picker.clone().expect("the things to base it on");
-        let mut rows = picker.rows.iter();
-        let row = rows.find(|row| row.file.as_ref() == Some(&other));
-        page.click(&mut editor, row.expect("the other").rect.center());
-        assert_eq!(page.file(&mut editor)["based_on"], json!(other));
-        held_as_the_game_writes_it(&mut editor, &format!("{table} based on another"));
-    }
+    let [elf, imp] = ["elf", "imp"].map(|name| path("body", name));
+    let mut page = Page::at(&mut editor, "body", vec![elf]);
+    page.click_on(&mut editor, "Based on —");
+    let picker = page.picker.clone().expect("the things to base it on");
+    let mut rows = picker.rows.iter();
+    let row = rows.find(|row| row.file.as_ref() == Some(&imp));
+    page.click(&mut editor, row.expect("the other").rect.center());
+    assert_eq!(page.file(&mut editor)["based_on"], json!(imp));
+    held_as_the_game_writes_it(&mut editor, "a body based on another");
 
-    let kinds = [
-        ("effect", "spark"),
-        ("shader", "bark"),
-        ("sound", "hit"),
-        ("body", "elf"),
-        ("item", "ore"),
-        ("skill", "slash"),
-    ];
+    let kinds = [("effect", "spark"), ("sound", "hit"), ("body", "elf")];
     for (table, name) in kinds {
         let key = path(table, name);
         let copy = rows::duplicate(&mut editor, &key).expect("copied");

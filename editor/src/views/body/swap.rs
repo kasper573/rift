@@ -5,7 +5,7 @@ use engine::systems::actor::body::BodyDef;
 use ui::draft::{clear_draft, draft_of, set_draft};
 use ui::egui::{self, Id, Ui};
 use ui::input::InputField;
-use ui::{controls, face, form, input, list_row, menu};
+use ui::{controls, face, form, input, list_row, menu, space};
 
 use super::page::{standing, told, with_page};
 use crate::app::Editor;
@@ -56,7 +56,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, body: &BodyDef) 
     if let Some((from, to)) = added {
         set_swap(editor, key, &from, Some(&to));
     }
-    ui.add_space(8.0);
+    space::group(ui);
 }
 
 /// Has the body at `key` read `from` as `to` in every name it takes from its base, or as it is.

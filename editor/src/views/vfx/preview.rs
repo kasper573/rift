@@ -16,7 +16,7 @@ use strum::VariantArray;
 use ui::egui::{self, Pos2, Stroke, Ui};
 use ui::field::{self, Choice};
 use ui::input::NumberField;
-use ui::{controls, face, theme};
+use ui::{controls, face, space, theme};
 
 use super::page::EffectView;
 use super::params::{ParamSpec, param_control};
@@ -25,9 +25,11 @@ use crate::keymap::EditorKey;
 use crate::names::title_of_file;
 use crate::row_form::preview::starting_body;
 use crate::stage::{self, PosedActor, PosedScene, PosedVfx};
+use crate::views::EditorViews;
 use crate::views::area::camera::OrbitCamera;
-use crate::views::area::viewport::PlayedOn;
+use crate::views::area::viewport::{EffectRound, PlayedOn};
 use crate::views::not_shown;
+use crate::views::rounds::RoundTakes;
 use crate::views::stage as view_stage;
 
 const SLIDER_SURROUND: f32 = 130.0;
@@ -238,6 +240,7 @@ pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
         inside,
         specs,
     } = shown;
+    let rounds = editor.views.toggles.rounds;
     let views = &mut editor.views.vfx;
     let fits = PlayedOnKind::fitting(&def);
     let Some(on) = fits
@@ -253,18 +256,28 @@ pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
         views.model = starting_body(&content);
     }
     let view = views.pages.entry(key.to_owned()).or_default();
+    let takes = RoundTakes {
+        lasts: def.lasts,
+        ends: def.ends(),
+    };
     if ui.input_mut(|input| EditorKey::PlayPreview.consume(input)) {
-        view.turn();
+        view.turn(!view.held && view.round.is_held_at_its_end(rounds, takes));
     }
     if !view.held {
-        view.elapsed.0 += ui.input(|input| input.stable_dt);
-        view.playhead = Seconds(view.elapsed.0.rem_euclid(def.lasts.0.max(f32::EPSILON)));
+        let dt = Seconds(ui.input(|input| input.stable_dt));
+        view.round.advance(rounds, takes, dt);
+        view.playhead = view.round.within(def.lasts);
         ui.ctx().request_repaint();
     }
-    let at = if view.held {
-        view.playhead
+    let (at, round) = if view.held {
+        (view.playhead, None)
     } else {
-        view.elapsed
+        let apart = view.round.apart();
+        let round = apart.map(|number| EffectRound {
+            number,
+            ends: takes.ends,
+        });
+        (view.round.age, round)
     };
     let hidden = view.hidden.clone();
     let tried = views.tried.entry(key.to_owned()).or_default();
@@ -295,14 +308,20 @@ pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
         inside,
         params,
         at,
+        round,
     });
     let drawn = stage::show_seen_from(editor, ui, &format!("vfx/{key}"), posed, on.camera());
-    let views = &mut editor.views.vfx;
+    let EditorViews {
+        vfx: views,
+        toggles,
+        ..
+    } = &mut editor.views;
     let view = views.pages.entry(key.to_owned()).or_default();
     ui.horizontal(|ui| {
-        let word = if view.held { "Play" } else { "Stop" };
+        let over = !view.held && view.round.is_held_at_its_end(rounds, takes);
+        let word = if view.held || over { "Play" } else { "Stop" };
         if controls::keyed(ui, word, Some(&EditorKey::PlayPreview.cap()), true).clicked() {
-            view.turn();
+            view.turn(over);
         }
         let mut moment = (view.playhead.0 * 100.0).round() / 100.0;
         let field = NumberField::new("playhead", &mut moment)
@@ -311,11 +330,12 @@ pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
         if field.width(FIELD_WIDTH).show(ui) {
             view.seek(Seconds(moment));
         }
+        toggles.rounds.options(ui);
     });
     played_on(ui, views, &content, &fits, on);
     let tried = views.tried.entry(key.to_owned()).or_default();
     if !specs.is_empty() {
-        ui.add_space(6.0);
+        space::group(ui);
         ui.spacing_mut().slider_width = (ui.available_width() - SLIDER_SURROUND).max(60.0);
         for spec in specs {
             let held = tried.get(&spec.name).copied();
@@ -395,6 +415,10 @@ fn played_on(
         PlayedOnKind::Ground => {
             shape_fields(ui, &mut views.shape);
             facing_field(ui, &mut views.facing);
+        }
+    });
+    if on == PlayedOnKind::Ground {
+        ui.horizontal(|ui| {
             ui.label(face::small("People on it"));
             let mut crowd = views.crowd as f32;
             if NumberField::new("crowd", &mut crowd)
@@ -404,8 +428,8 @@ fn played_on(
             {
                 views.crowd = crowd.round() as u32;
             }
-        }
-    });
+        });
+    }
 }
 
 fn facing_field(ui: &mut Ui, facing: &mut Degrees) {

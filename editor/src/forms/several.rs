@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use ui::egui::{self, Ui};
 use ui::field::{FieldAct, FieldRow, FieldShown, FieldState};
 use ui::fold::FoldCard;
-use ui::{controls, list_row, menu, words};
+use ui::{controls, list_row, menu, space, words};
 
 use super::lists::{fresh_once_asked, noun_at, sentence};
 use super::standing::{FieldOf, LaidFields, Standing, beneath_of, stands, worded};
@@ -759,7 +759,7 @@ pub(super) fn shared_rows(
                 cx.in_part(&title, |cx| changed |= body(ui, cx, row, &at));
             },
         );
-        ui.add_space(4.0);
+        space::group(ui);
         if shown.turned {
             cx.state.turn(&folds, open);
         }

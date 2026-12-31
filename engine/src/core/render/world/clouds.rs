@@ -95,6 +95,10 @@ pub const BROAD_SWING: f32 = 1.4;
 pub struct CloudLook {
     /// The height the field of cloud lies at.
     pub height: Meters,
+    /// How high they look from the ground: the higher, the less they move as the eye does. Their
+    /// shadows stay the size Height makes them.
+    #[schemars(transform = crate::core::content::SchemaMark::Explained.with(true))]
+    pub looks_high: Meters,
     /// How fast the clouds drift for a full wind.
     pub speed: MetersPerSec,
     /// How much of the sun a cloud takes, from fair-weather cloud to storm cloud.

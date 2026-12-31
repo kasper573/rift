@@ -39,10 +39,10 @@ use ui::egui::{self, Id, LayerId, Ui};
 use ui::field::{self, Beside, FieldAct, FieldRoom, FieldRow, FieldShown};
 use ui::fold::FoldCard;
 use ui::link::{self, LinkPress};
-use ui::{controls, face, form, sheet};
+use ui::{controls, face, form, sheet, space};
 
 pub(crate) use self::adds::{
-    AbsentPart, EntryAdder, PageAdds, add_refused, adder, corner_button, offer,
+    AbsentPart, EntryAdder, PageAdds, add_refused, adder, beside_adder, corner_button, offer,
 };
 use self::followed::FollowedRows;
 pub(crate) use self::lists::{
@@ -68,7 +68,7 @@ use crate::doc::ops::NodePath;
 use crate::doc::{path_of, pointer_of};
 use crate::does::field::ValueInHand;
 use crate::does::{BoostAmount, PageScript, ScriptView};
-use crate::landing::{self, ComesInSight, PageLanding, PagePlace};
+use crate::landing::{self, ComesInSight, PageLanding, PagePlace, PageScroll};
 use crate::picker::LastUsed;
 use crate::pools::MadeBeside;
 use crate::project::{FileBytes, NodesSince, Project, ProjectFiles, file_pointer};
@@ -679,8 +679,10 @@ pub struct FormState {
     category: Option<&'static str>,
     /// What the fields of the page drawn so far lack.
     pub(crate) page_adds: Vec<AbsentPart>,
+    pub(crate) adds_at: Option<egui::Pos2>,
     /// The place the page in front was opened at, which its forms bring in sight and mark.
     pub landing: PageLanding,
+    pub(crate) scroll: PageScroll,
     /// The ground last looked for, until the form that asked takes it.
     ground: Option<GroundFound>,
     /// The area a place is to lead to, once ground for it there is found.
@@ -2050,8 +2052,8 @@ fn switched(
     let kept_on = cx.terms.kept_on.get(path).cloned().filter(|_| was_on);
     let blank = SchemaMark::Blank.text_on(field.schema);
     let mut on = was_on;
+    space::group(ui);
     let top = ui.cursor().min;
-    ui.add_space(4.0);
     ui.horizontal(|ui| {
         controls::switch(ui, &title, &mut on, kept_on.is_none());
         match (&kept_on, blank) {
@@ -2076,7 +2078,6 @@ fn switched(
             put(object, field.name, held);
         }
     }
-    ui.add_space(4.0);
     let said = Some(if was_on { "On" } else { "Off" }.to_owned());
     tell_field(ui, cx, (&title, stands, path), said, top, Beside::default());
     if on == was_on {
@@ -2445,7 +2446,7 @@ pub(crate) fn headed(ui: &mut Ui, cx: &mut FormCx, title: &str) {
 
 /// Draws the heading of a category, but where what is drawn next `heads` it: where it stands.
 fn begins(ui: &mut Ui, title: &str, heads: bool) -> egui::Rect {
-    ui.add_space(BEFORE_CATEGORY);
+    space::over_heading(ui);
     let top = ui.cursor().min;
     if !heads {
         sheet::section(ui, title);
@@ -2460,8 +2461,6 @@ fn set_in<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.scope_builder(egui::UiBuilder::new().max_rect(inside), add)
         .inner
 }
-
-const BEFORE_CATEGORY: f32 = 10.0;
 
 /// How what the thing holds at `path`, which `schema` describes, stands.
 pub(crate) fn stands_at(cx: &FormCx, schema: &Value, held: Option<&Value>, path: &str) -> Standing {

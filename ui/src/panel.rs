@@ -12,7 +12,7 @@ use crate::controls;
 use crate::face;
 use crate::face::TextRole;
 use crate::glyph::Mark;
-use crate::{ink, sheet, theme};
+use crate::{ink, sheet, space, theme};
 
 /// The frame of a card, picked out when it is `selected`.
 pub fn tile(selected: bool) -> egui::Frame {
@@ -107,7 +107,7 @@ pub fn titled_tile<R>(
 ) -> egui::InnerResponse<R> {
     tile_across(ui, selected, |ui| {
         title(ui, name);
-        ui.add_space(4.0);
+        space::under_heading(ui);
         add(ui)
     })
 }
@@ -186,18 +186,22 @@ pub fn in_view<R>(
     add: impl FnOnce(&mut Ui) -> R,
 ) -> egui::InnerResponse<Option<R>> {
     let drawn_as = (version, ui.available_width());
-    let last = ui.data(|data| data.get_temp::<((u64, f32), Rect)>(id));
-    if let Some((last_as, last)) = last
+    let last = ui.data(|data| data.get_temp::<((u64, f32), Rect, Option<f32>)>(id));
+    if let Some((last_as, last, held)) = last
         && last_as == drawn_as
         && !ui.is_rect_visible(Rect::from_min_size(ui.cursor().min, last.size()))
         && !crate::menu::any_open(ui.ctx())
         && !keys_may_reach(ui, last)
     {
         let room = ui.allocate_response(last.size(), Sense::hover());
+        if let Some(held) = held {
+            space::hold(ui, held);
+        }
         return egui::InnerResponse::new(None, room);
     }
     let drawn = ui.scope(add);
-    ui.data_mut(|data| data.insert_temp(id, (drawn_as, drawn.response.rect)));
+    let held = space::held(ui);
+    ui.data_mut(|data| data.insert_temp(id, (drawn_as, drawn.response.rect, held)));
     egui::InnerResponse::new(Some(drawn.inner), drawn.response)
 }
 
@@ -463,7 +467,10 @@ pub fn told_below<S>(ui: &mut Ui, state: &mut S, id: &str, body: impl FnOnce(&mu
 /// What a column holds, scrolling when it outgrows it.
 pub fn scrolled(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     scrolled_to_edges(ui, |ui| {
-        egui::Frame::new().inner_margin(PADDING).show(ui, add);
+        egui::Frame::new().inner_margin(PADDING).show(ui, |ui| {
+            space::starts(ui);
+            add(ui);
+        });
     });
 }
 

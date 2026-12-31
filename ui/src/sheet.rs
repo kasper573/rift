@@ -10,7 +10,7 @@ use egui::{
 
 use crate::face::TextRole;
 use crate::keys::KeyCap;
-use crate::{controls, float, ink};
+use crate::{controls, float, ink, space};
 
 const RULE_INSET: f32 = 7.0;
 const RULE_GAP: f32 = 8.0;
@@ -731,7 +731,7 @@ pub fn part(ui: &mut Ui, text: &str) {
 
 /// The title of a part with `actions` at the right end of its line.
 pub fn part_with<R>(ui: &mut Ui, text: &str, actions: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.add_space(4.0);
+    space::group(ui);
     let title = egui::Label::new(crate::theme::strong(text)).selectable(false);
     let size = Vec2::new(ui.available_width(), controls::CONTROL_HEIGHT);
     let line = egui::Layout::left_to_right(egui::Align::Center);
@@ -750,7 +750,7 @@ pub fn section(ui: &mut Ui, text: &str) {
 /// A section heading with `actions` set at its right end, the heading's rule running between the
 /// two and stopping short of the actions.
 pub fn section_with<R>(ui: &mut Ui, text: &str, actions: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.add_space(6.0);
+    space::over_heading(ui);
     let galley = ui
         .painter()
         .layout_job(TextRole::Section.job(text, ink::RUBRIC));
@@ -789,7 +789,7 @@ pub fn section_with<R>(ui: &mut Ui, text: &str, actions: impl FnOnce(&mut Ui) ->
             1.0,
         );
     }
-    ui.add_space(4.0);
+    space::under_heading(ui);
     made
 }
 

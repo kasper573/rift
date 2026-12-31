@@ -29,6 +29,7 @@ use crate::templates;
 use crate::views::area::reuse;
 use ui::find::Sought;
 use ui::input::InputField;
+use ui::space;
 
 pub fn show(editor: &mut Editor, ctx: &Context) {
     let mut dialogs = std::mem::take(&mut editor.dialogs);
@@ -102,7 +103,7 @@ fn new_game(editor: &mut Editor, ctx: &Context, mut dialog: NewGameDialog) -> Op
         if let Some(error) = &dialog.error {
             ui.colored_label(theme::DANGER, error);
         }
-        ui.add_space(8.0);
+        space::group(ui);
         answered = dialog::AnswerRow::new("Create", crate::modal::CANCEL)
             .enabled(!dialog.name.trim().is_empty())
             .show(ui);

@@ -18,7 +18,7 @@ use ui::find::Sought;
 use ui::input::{self, InputField};
 use ui::list_row::{self, ListRow, RowAct};
 use ui::menu::SteadyPopup;
-use ui::{controls, face, form, menu, theme, words};
+use ui::{controls, face, form, menu, space, theme, words};
 
 use super::motion::PlayedMotion;
 use super::page::{back_to_inherited, standing, told, with_page};
@@ -557,7 +557,7 @@ fn open_cell(
     let on_strip = view.clip.clone().or_else(|| held.first().cloned());
     let mut picking = view.picking;
     let turns = play.and_then(Play::turns);
-    ui.add_space(4.0);
+    space::group(ui);
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {

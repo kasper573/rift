@@ -26,11 +26,13 @@ pub fn button<R>(
 
 /// How tall the mark before a button's words is.
 const MARK: f32 = 15.0;
+const CARET: f32 = 11.0;
 
 /// [`button`] for a place with little room, or for a menu that is more than a choice.
 pub struct MenuButton {
     text: RichText,
     mark: Option<Mark>,
+    is_mark_alone: bool,
     width: Option<f32>,
     card: Option<f32>,
 }
@@ -40,6 +42,7 @@ impl MenuButton {
         Self {
             text: text.into(),
             mark: None,
+            is_mark_alone: false,
             width: None,
             card: None,
         }
@@ -51,15 +54,24 @@ impl MenuButton {
         self
     }
 
-    /// How much wider `mark` makes a button.
-    pub(crate) fn mark_room(ui: &Ui, mark: Mark) -> f32 {
-        let wide = WidgetText::from(mark.text(MARK)).into_galley(
-            ui,
-            Some(TextWrapMode::Extend),
-            f32::INFINITY,
-            TextStyle::Button,
-        );
-        wide.size().x + ui.spacing().icon_spacing
+    pub(crate) fn mark_alone(mut self, mark: Mark) -> Self {
+        self.mark = Some(mark);
+        self.is_mark_alone = true;
+        self.width = Some(controls::CONTROL_HEIGHT);
+        self
+    }
+
+    pub(crate) fn whole_width(ui: &Ui, text: &str, mark: Option<Mark>) -> f32 {
+        let gap = ui.spacing().icon_spacing;
+        let wide = |text: WidgetText| {
+            let extend = Some(TextWrapMode::Extend);
+            // Egui sets a button's words in the body's font, whatever its own style is.
+            let galley = text.into_galley(ui, extend, f32::INFINITY, TextStyle::Body);
+            galley.size().x
+        };
+        let marked = mark.map_or(0.0, |mark| wide(mark.text(MARK).into()) + gap);
+        let caret = wide(Mark::CaretDown.text(CARET).into()) + 2.0 * gap;
+        marked + wide(text.into()) + caret + 2.0 * ui.spacing().button_padding.x
     }
 
     /// Just this wide, its words cut short where they need more.
@@ -80,12 +92,18 @@ impl MenuButton {
         contents: impl FnOnce(&mut Ui) -> R,
     ) -> InnerResponse<Option<R>> {
         let words = self.text.text().to_owned();
-        let button = match self.mark {
+        let mut button = match self.mark {
+            Some(mark) if self.is_mark_alone => egui::Button::new(mark.text(MARK)),
             Some(mark) => egui::Button::new((mark.text(MARK), self.text)),
             None => egui::Button::new(self.text),
         };
-        let mut button = button.right_text(Mark::CaretDown.text(11.0));
-        if let Some(width) = self.width {
+        if !self.is_mark_alone {
+            button = button.right_text(Mark::CaretDown.text(CARET));
+        }
+        let mut padding = ui.spacing().button_padding;
+        if self.is_mark_alone {
+            padding.x = (controls::CONTROL_HEIGHT - MARK) / 2.0;
+        } else if let Some(width) = self.width {
             button = button.truncate().min_size(Vec2::new(width, 0.0));
         }
         if let Some(card) = self.card {
@@ -93,6 +111,7 @@ impl MenuButton {
             let response = ui
                 .scope(|ui| {
                     ui.set_max_width(widest.min(ui.available_width()));
+                    ui.spacing_mut().button_padding = padding;
                     ui.add(button)
                 })
                 .inner;
@@ -106,6 +125,7 @@ impl MenuButton {
             Some(width) => {
                 ui.scope(|ui| {
                     ui.set_max_width(width);
+                    ui.spacing_mut().button_padding = padding;
                     menu.ui(ui, contents)
                 })
                 .inner

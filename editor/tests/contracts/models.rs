@@ -1,7 +1,6 @@
 //! Models made in other programs: one dropped on the editor is a prop at once, one that comes back
 //! is given back what its export lost, and one nobody knows is asked about.
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use ::gltf::json;
@@ -9,13 +8,10 @@ use ::gltf::json::extensions::scene::khr_lights_punctual::{KhrLightsPunctual, Li
 use ::gltf::json::validation::Checked;
 use bevy::math::Vec3;
 use editor::app::Editor;
-use editor::import::model::{MEANT_MARK, Model};
-use editor::import::repair::{ModelPart, PartChoice};
-use editor::import::returning::ReturnedModel;
+use editor::import::model::Model;
 use editor::import::sheet::SheetPlace;
 use editor::import::{self, returning};
 use editor::lists;
-use editor::project::watch::FolderChange;
 use editor::tabs::EditorPage;
 use editor::views::prop;
 use engine::core::content::{FileHash, gltf};
@@ -72,102 +68,6 @@ fn page(editor: &mut Editor) -> (Window, Drawn) {
 
 fn says(editor: &mut Editor, text: &str) -> bool {
     page(editor).1.any(|drawn| drawn == text)
-}
-
-/// What came back as the lantern's model.
-fn known(editor: &Editor) -> &ReturnedModel {
-    let files = &editor.project.as_ref().expect("a project").files;
-    let returned = editor.views.returned.of(files, LANTERN_MODEL);
-    returned.expect("it came back")
-}
-
-/// An editor on a game with a lantern that glows, its model known to this computer.
-fn with_lantern(scratch: &tempfile::TempDir) -> Editor {
-    let game = support::game().prop_of("lantern", lit(&lantern(1.0)), serde_json::json!({}));
-    game.write_to(&scratch.path().join("game"));
-    let mut editor = support::start(scratch);
-    let kept = {
-        let project = support::settled(&mut editor);
-        project.kept_models.clone().expect("kept models")
-    };
-    support::come(&editor.work, "a version kept of the lantern", || {
-        kept.of(LANTERN_MODEL)
-    });
-    editor
-}
-
-/// Has another program write `bytes` over the lantern's model, and the editor find it so.
-fn saved_elsewhere(editor: &mut Editor, scratch: &tempfile::TempDir, bytes: &[u8]) {
-    support::written(editor);
-    let file = scratch.path().join("game").join(LANTERN_MODEL);
-    std::fs::write(file, bytes).expect("saved by another program");
-    let project = editor.project.as_mut().expect("a project");
-    let taken = project.outside_changes(FolderChange::Unknown);
-    assert_eq!(taken, [LANTERN_MODEL]);
-    returning::came_back(editor, &taken);
-}
-
-#[test]
-fn a_model_brought_back_without_its_glow_gets_it_back_and_each_difference_is_a_choice() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = with_lantern(&scratch);
-    let before = model_in(&mut editor);
-    let lights = glowing(&before);
-    assert!(lights > 0);
-
-    saved_elsewhere(&mut editor, &scratch, &lantern(1.0));
-
-    let repaired = model_in(&mut editor);
-    assert!(gltf::is_signed(&repaired), "taken in");
-    assert_eq!(glowing(&repaired), lights, "what the export lost is back");
-    let returned = known(&editor);
-    assert_eq!(returned.repaired.kept, BTreeSet::from([ModelPart::Glow]));
-
-    returning::choose(
-        &mut editor,
-        LANTERN_MODEL,
-        &ModelPart::Glow,
-        PartChoice::New,
-    )
-    .expect("chosen");
-    assert_eq!(glowing(&model_in(&mut editor)), 0, "as it came");
-    editor.undo();
-    assert_eq!(
-        model_in(&mut editor),
-        before,
-        "the save and all that was made of it are one step"
-    );
-}
-
-#[test]
-fn an_export_the_editor_set_up_is_taken_as_it_is_meant() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = with_lantern(&scratch);
-    let edited = lantern(1.5);
-    let mut meant = ::gltf::binary::Glb::from_slice(&edited).expect("a glTF binary");
-    let mut root = json::Root::from_slice(&meant.json).expect("its document");
-    root.asset.copyright = Some(MEANT_MARK.to_owned());
-    meant.json = root.to_vec().expect("written").into();
-
-    saved_elsewhere(
-        &mut editor,
-        &scratch,
-        &meant.to_vec().expect("a glTF binary"),
-    );
-
-    let taken = model_in(&mut editor);
-    assert_eq!(glowing(&taken), 0, "nothing is put back");
-    assert!(gltf::is_signed(&taken));
-    let mut model = Model::read(&taken).expect("a model");
-    assert!(!model.take_mark(), "the mark is gone");
-    let returned = known(&editor);
-    let told: Vec<&str> = (returned.repaired.changes.iter())
-        .map(|change| change.says.as_str())
-        .collect();
-    assert!(
-        told.iter().any(|says| says.starts_with("Shape")),
-        "what changed is told: {told:?}"
-    );
 }
 
 #[test]

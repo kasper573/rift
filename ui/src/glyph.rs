@@ -126,6 +126,7 @@ pub enum Mark {
     Chat,
     Sort,
     Link,
+    Scale,
 }
 
 impl Mark {
@@ -191,6 +192,7 @@ impl Mark {
             Mark::Chat => "chat",
             Mark::Sort => "sort",
             Mark::Link => "link",
+            Mark::Scale => "size",
         }
     }
 }
@@ -267,6 +269,7 @@ impl Mark {
             Mark::Chat => phosphor::CHAT_TEXT,
             Mark::Sort => phosphor::ARROWS_DOWN_UP,
             Mark::Link => phosphor::LINK,
+            Mark::Scale => phosphor::ARROWS_OUT_SIMPLE,
         })
     }
 }

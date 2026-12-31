@@ -223,7 +223,7 @@ pub struct TreeOutput {
     pub selected: Option<Vec<String>>,
     /// Rows opened with Enter or a double click.
     pub activated: Vec<String>,
-    /// The row clicked with no key held, when it isn't a folder.
+    /// The row clicked to be picked alone, when it isn't a folder.
     pub clicked: Option<String>,
     /// The row the keys move from.
     pub cursor: Option<String>,
@@ -688,12 +688,11 @@ fn pressed<K: RowKey>(
     }
     if response.clicked() {
         let picked = picked(list, state, &name, modifiers);
-        if modifiers.is_none() {
-            if folds {
-                out.opened.push((row(), !line.open));
-            } else if !line.folder {
-                out.clicked = Some(row());
-            }
+        let is_alone = !modifiers.shift && !modifiers.command;
+        if folds && modifiers.is_none() {
+            out.opened.push((row(), !line.open));
+        } else if is_alone && !line.folder {
+            out.clicked = Some(row());
         }
         changed(state, picked, &name, !modifiers.shift, out);
     }
