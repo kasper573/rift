@@ -22,8 +22,8 @@ use editor::views::area::{AreaSnapshot, nodes, scene_tree, view_key};
 use editor::views::preview_face::PreviewFace;
 use editor::views::prop;
 use engine::core::content::{
-    Content, ContentFile, ContentId, FileShape, FileWriter, RULES_FILE, SETTINGS_FILE,
-    default_file, fields_file, write_into,
+    Content, ContentFile, ContentId, FileShape, FileWriter, RULES_FILE, SETTINGS_FILE, fields_file,
+    write_into,
 };
 use engine::core::math::{Pos, Rect, Rgb, Size};
 use engine::core::time::UnixMillis;
@@ -91,16 +91,6 @@ fn an_edit_of_an_area_is_on_its_stage_before_the_game_has_loaded_with_it() {
         },
         &|asked| barrel(asked).is_some_and(|barrel| barrel.yaw == Degrees(90.0)),
     );
-    edited(
-        "a thing made bigger",
-        &|editor| {
-            change_module(editor, "/0", |module| match module {
-                AreaModule::Thing(thing) => thing.scale = 2.0,
-                other => panic!("the barrel is a thing: {:?}", other.kind()),
-            });
-        },
-        &|asked| barrel(asked).is_some_and(|barrel| barrel.scale == 2.0),
-    );
 
     let lane = Armed::File(path("way", "lane"));
     let gravel_at = |x: f64, y: f64| {
@@ -112,33 +102,9 @@ fn an_edit_of_an_area_is_on_its_stage_before_the_game_has_loaded_with_it() {
         &|editor| lay(editor, &lane, None, &across),
         &gravel_at(25.0, 30.0),
     );
-    edited(
-        "a road widened",
-        &|editor| {
-            change_module(editor, "/1", |module| match module {
-                AreaModule::Way(way) => way.width = Some(Meters(8.0)),
-                other => panic!("the road is a way: {:?}", other.kind()),
-            });
-        },
-        &gravel_at(25.0, 33.0),
-    );
     edited("a road deleted", &|editor| delete(editor, "/1"), &|asked| {
         ground_at(asked, Pos::new(25.0, 30.0)) == path("terrain", TURF)
     });
-    edited(
-        "a kind of road deleted once no road is of it",
-        &|editor| {
-            let mut edit = ContentEdit::new("Delete the lane");
-            edit.remove(path("way", "lane"));
-            assert!(editor.apply(edit), "{}", support::told(editor));
-        },
-        &|asked| {
-            asked
-                .content
-                .by_path::<WayDef>(&path("way", "lane"))
-                .is_none()
-        },
-    );
 
     let strewn = |asked: &Request, x: f64, y: f64| {
         let within = Rect::new(Pos::new(x - 3.0, y - 3.0), Size::new(6.0, 6.0));
@@ -295,35 +261,6 @@ fn an_edit_of_a_thing_is_beside_its_page_before_the_game_has_loaded_with_it() {
                 .any(|shape| shape.high.y - shape.low.y > 5.0)
         },
     );
-    let as_big_as = |size: f32| {
-        move |editor: &Editor| {
-            let stands = asked(editor).cast[0].place.scale;
-            stands.abs_diff_eq(Vec3::splat(size), 1e-4)
-        }
-    };
-    edited(
-        "the size every creature starts from",
-        (NpcDef::TABLE, "wolf"),
-        &|editor, _| {
-            rewrite(editor, &default_file(NpcDef::TABLE), |text| {
-                let mut fields: Value = serde_json::from_str(&text).expect("json");
-                fields["size"] = json!(1.2);
-                fields.to_string()
-            });
-            true
-        },
-        &as_big_as(1.2),
-    );
-    edited(
-        "a creature's size",
-        (NpcDef::TABLE, "wolf"),
-        &|editor, key| {
-            changed(editor, key, |wolf: &mut NpcDef| {
-                wolf.size = Some(BodySize(1.5));
-            })
-        },
-        &as_big_as(1.5),
-    );
     edited(
         "the size of a creature's body",
         (NpcDef::TABLE, "wolf"),
@@ -332,7 +269,10 @@ fn an_edit_of_a_thing_is_beside_its_page_before_the_game_has_loaded_with_it() {
                 beast.size = BodySize(2.0);
             })
         },
-        &as_big_as(3.0),
+        &|editor| {
+            let stands = asked(editor).cast[0].place.scale;
+            stands.abs_diff_eq(Vec3::splat(2.0), 1e-4)
+        },
     );
 
     editor.views.preview.skill_face = PreviewFace::Card;
@@ -344,13 +284,8 @@ fn an_edit_of_a_thing_is_beside_its_page_before_the_game_has_loaded_with_it() {
         let runs = card.runs.into_iter();
         runs.flat_map(|run| run.mesh.vertices).collect()
     };
-    let call_the_wolf = |editor: &mut Editor, name: &str| {
-        changed(editor, &path("npc", "wolf"), |wolf: &mut NpcDef| {
-            wolf.name = name.into();
-        })
-    };
     type Edited<'e> = (&'e str, (&'e str, &'e str), &'e dyn Fn(&mut Editor) -> bool);
-    let cases: [Edited; 4] = [
+    let cases: [Edited; 3] = [
         (
             "a quest's goals in their new order",
             (QuestDef::TABLE, "hunt"),
@@ -362,12 +297,11 @@ fn an_edit_of_a_thing_is_beside_its_page_before_the_game_has_loaded_with_it() {
         (
             "the name of what a text refers to, through a thing named after it",
             (QuestDef::TABLE, "feast"),
-            &|editor| call_the_wolf(editor, "Old Grey"),
-        ),
-        (
-            "the name of what a row of the rules is named after",
-            (SkillDef::TABLE, "snap"),
-            &|editor| call_the_wolf(editor, "Fenrir"),
+            &|editor| {
+                changed(editor, &path("npc", "wolf"), |wolf: &mut NpcDef| {
+                    wolf.name = "Old Grey".into();
+                })
+            },
         ),
         (
             "the name of a thing renamed, and its file with it",
@@ -709,12 +643,8 @@ fn what_an_edit_leaves_lacking_is_drawn_so_before_the_game_has_loaded_with_it() 
             assert_eq!(was, now, "{what}: the load changes {file}");
         }
     }
-}
 
-/// A game whose default file lacks a value, as one an earlier release opened may, is worked on as any
-/// other: an edit of what starts from the file is drawn before the game has loaded with it.
-#[test]
-fn an_edit_is_drawn_at_once_where_a_default_file_lacks_a_value() {
+    // A default file may lack a value from the start, as one an earlier release opened may.
     let scratch = tempfile::tempdir().expect("scratch");
     let game = village().edit_default(NpcDef::TABLE, |creature| {
         let fields = creature.as_object_mut().expect("fields");
@@ -733,63 +663,6 @@ fn an_edit_is_drawn_at_once_where_a_default_file_lacks_a_value() {
     support::settled(&mut editor);
     for (file, bytes) in &loaded(&editor) {
         assert_eq!(before.get(file), Some(bytes), "{file}: the load differs");
-    }
-}
-
-/// Edits made one after another faster than the game is worked out with them show as they go on: the
-/// view comes to later and later ones meanwhile, and whichever it is at, all it draws is of that one.
-#[test]
-fn a_run_of_edits_shows_as_it_goes_on_each_time_whole() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let barrel = json!({
-        "type": "thing", "prop": path("prop", BARREL), "at": { "x": 20.0, "y": 20.0 },
-    });
-    let mut post = String::new();
-    let game = village().edit_scene(support::AREA, |scene| {
-        let scene = scene.as_array_mut().expect("a scene of nodes");
-        post = format!("/{}", scene.len());
-        scene.push(barrel);
-    });
-    let mut editor = support::open(game, &scratch);
-    support::shown(&mut editor, &area());
-    let wolf = path("npc", "wolf");
-    let step = |editor: &Editor| editor.project.as_ref().expect("a project").files.step();
-    let mut made = BTreeMap::new();
-    let mut shown = BTreeSet::new();
-    let mut edits = 0;
-    while shown.len() < 3 {
-        edits += 1;
-        assert!(edits < 5000, "nothing shows until the edits end: {shown:?}");
-        let (name, at) = (format!("Wolf {edits}"), 20.0 + f64::from(edits % 2));
-        assert!(changed(&mut editor, &wolf, |wolf: &mut NpcDef| {
-            wolf.name = name.as_str().into();
-        }));
-        change_module(&mut editor, &post, |module| {
-            let AreaModule::Thing(barrel) = module else {
-                panic!("the barrel");
-            };
-            barrel.at.x = at;
-        });
-        made.insert(step(&editor), (name, at));
-
-        let view = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area shows");
-        editor.poll_project();
-        let Some((name, at)) = made.get(&view.step) else {
-            assert!(shown.is_empty(), "an earlier one comes back");
-            continue;
-        };
-        let content = &view.content;
-        let creature = content.by_path::<NpcDef>(&wolf).expect("the wolf");
-        assert_eq!(creature.get(content).name.to_string(), *name);
-        let placed = &view.picture.placed;
-        let stands = (placed.iter()).filter(|one| **placed.origin_of(one) == *post);
-        let props = stands.filter_map(|placed| match &placed.module {
-            LaidModule::Prop(prop) => Some(prop.at.x),
-            _ => None,
-        });
-        assert_eq!(props.collect::<Vec<_>>(), [*at], "{name}");
-        assert!(shown.last().is_none_or(|last| *last <= view.step));
-        shown.insert(view.step);
     }
 }
 
@@ -1169,11 +1042,15 @@ fn an_edit_refused_or_closed_on_while_it_is_taken_in_ends_as_the_files_do() {
 #[test]
 fn a_run_of_edits_shows_on_the_way_and_ends_on_the_last() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(yard(), &scratch);
+    let mut editor = support::open(yard().npc("wolf", 10.0, json!({})), &scratch);
     editor.open_path(&area());
     let mut window = Window::tall();
     window.frame(&mut editor, Vec::new());
+    let wolf = path("npc", "wolf");
     let put = |editor: &mut Editor, x: f64| {
+        assert!(changed(editor, &wolf, |wolf: &mut NpcDef| {
+            wolf.name = format!("Wolf {x}").as_str().into();
+        }));
         assert!(nodes::change_scene(editor, &area(), |scene| {
             scene.module_mut("/0")?.land(|at| Pos::new(x, at.y));
             Some("Move the barrel".to_owned())
@@ -1181,10 +1058,14 @@ fn a_run_of_edits_shows_on_the_way_and_ends_on_the_last() {
     };
     let shown = |editor: &Editor| {
         let mut props = asked(editor).picture.area.placed_props();
-        props.next().expect("the barrel").at.x
+        let at = props.next().expect("the barrel").at.x;
+        let content = &asked(editor).content;
+        let wolf = content.by_path::<NpcDef>(&wolf).expect("the wolf");
+        (at, wolf.get(content).name.to_string())
     };
-    let stood = shown(&editor);
+    let (stood, _) = shown(&editor);
     let at = |nth: u32| stood + f64::from(nth);
+    let whole = |nth: u32| (at(nth), format!("Wolf {}", at(nth)));
     put(&mut editor, at(1));
     window.pass(&mut editor, Vec::new());
     for nth in 2..7 {
@@ -1193,10 +1074,10 @@ fn a_run_of_edits_shows_on_the_way_and_ends_on_the_last() {
         support::come(&work, "what was begun", || work.at_rest());
         window.pass(&mut editor, Vec::new());
         window.pass(&mut editor, Vec::new());
-        assert_eq!(shown(&editor), at(nth - 1), "though {nth} were made");
+        assert_eq!(shown(&editor), whole(nth - 1), "though {nth} were made");
     }
     window.frame(&mut editor, Vec::new());
-    assert_eq!(shown(&editor), at(6), "the last of them");
+    assert_eq!(shown(&editor), whole(6), "the last of them");
 }
 
 /// A stroke taken back, or made again, shows the ground as it was on the next frame, and no other

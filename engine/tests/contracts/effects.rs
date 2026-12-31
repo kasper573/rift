@@ -608,26 +608,6 @@ fn the_loader_refuses_a_trait_a_blow_a_move_and_rules_of_blows_that_cannot_be() 
             }),
         ),
         (
-            "a boost of the Shield stat",
-            "unknown variant",
-            Box::new(|game: Game| {
-                game.plays("hero", json!({ "sit": "walk" }))
-                    .body("steed", 2.0)
-                    .ridden(
-                        "steed",
-                        json!({
-                            "name": "Steed",
-                            "seat": { "joint": "body" },
-                            "rides": "sit",
-                            "travels": "riding",
-                            "reach": 3.0,
-                            "barred": "refuse",
-                            "while_active": [{ "boost": { "stat": "shield", "by": 5.0 } }],
-                        }),
-                    )
-            }),
-        ),
-        (
             "a shield of an npc's own",
             "shield among base stats",
             Box::new(|game: Game| {

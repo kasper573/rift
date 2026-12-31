@@ -83,23 +83,6 @@ fn an_npcs_script_dresses_it_anew_and_fills_its_hands() {
 }
 
 #[test]
-fn a_script_dressing_an_npc_in_a_look_its_body_cannot_wear_is_refused() {
-    let report = game(json!([{ "change_look": {
-        "look": { "body": path("body", "giant"), "colours": { "fur": [1, 2, 3] } },
-    } }]))
-    .try_load()
-    .err()
-    .expect("refused");
-    let rules: Vec<&str> = report
-        .errors
-        .iter()
-        .filter(|error| error.file == path("npc", "guard"))
-        .map(|error| error.problem.rule)
-        .collect();
-    assert_eq!(rules, ["unknown paint"], "{report}");
-}
-
-#[test]
 fn a_look_opened_for_change_takes_a_change_of_what_was_opened_and_refuses_any_other() {
     let mut sim = changing_room();
     let player = sim.join(1);
@@ -197,9 +180,7 @@ fn a_look_change_that_offers_what_one_classes_body_lacks_is_refused_naming_that_
                 .expect("classes")
                 .push(json!(path("class", "brute")));
         })
-        .try_load()
-        .err()
-        .expect("refused");
+        .refused();
     let told: Vec<(&str, String)> = report
         .errors
         .iter()

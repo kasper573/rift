@@ -69,7 +69,7 @@ fn the_same_status_put_on_again_starts_over_at_its_new_amount() {
 }
 
 #[test]
-fn a_blow_spends_the_shield_soonest_to_end_first_and_a_spent_one_ends_its_status() {
+fn a_blow_spends_the_shield_soonest_to_end_first_and_a_spent_one_ends_its_status_unless_it_stays() {
     let (mut sim, player, _) = yard();
     put(&mut sim, player, "stoneshell", 1.0, None);
     put(&mut sim, player, "ironbark", 1.0, Some(20.0));
@@ -106,6 +106,26 @@ fn a_blow_spends_the_shield_soonest_to_end_first_and_a_spent_one_ends_its_status
         vec![("warded", 10.0), ("ironbark", 30.0)],
         "among shields that end at once, the one taken first goes first"
     );
+
+    let (mut sim, player, _) = yard();
+    let armor = stat::effective(&sim.world, player, StatKind::Armor);
+    put(&mut sim, player, "guarded", 15.0, Some(30.0));
+    strike(&mut sim, player, 40.0);
+    sim.run(0.2);
+    assert!(
+        carries(&sim, player, "guarded"),
+        "a status that stays lives out its time with an empty shield"
+    );
+    assert_eq!(shield_of(&sim, player), 0.0);
+    assert_eq!(
+        stat::effective(&sim.world, player, StatKind::Armor),
+        armor + 10.0,
+        "and keeps the rest of what it holds"
+    );
+    assert!(
+        sim.world.get::<Shielded>(player).is_none(),
+        "an empty shield is no shield"
+    );
 }
 
 #[test]
@@ -127,29 +147,6 @@ fn a_timed_shield_ends_at_its_time_and_one_with_no_end_holds_until_broken() {
     assert!(
         !carries(&sim, player, "stoneshell"),
         "until its last point is gone"
-    );
-}
-
-#[test]
-fn a_spent_shield_ends_its_status_unless_the_status_stays() {
-    let (mut sim, player, _) = yard();
-    let armor = stat::effective(&sim.world, player, StatKind::Armor);
-    put(&mut sim, player, "guarded", 15.0, Some(30.0));
-    strike(&mut sim, player, 40.0);
-    sim.run(0.2);
-    assert!(
-        carries(&sim, player, "guarded"),
-        "a status that stays lives out its time with an empty shield"
-    );
-    assert_eq!(shield_of(&sim, player), 0.0);
-    assert_eq!(
-        stat::effective(&sim.world, player, StatKind::Armor),
-        armor + 10.0,
-        "and keeps the rest of what it holds"
-    );
-    assert!(
-        sim.world.get::<Shielded>(player).is_none(),
-        "an empty shield is no shield"
     );
 }
 

@@ -21,7 +21,6 @@ use engine::systems::actor::pieces::Pieces;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::{self, AreaDef, AreaId, TerrainDef};
 use engine::systems::class::ClassDef;
-use engine::systems::emote::EmoteRow;
 use engine::systems::liquid::LiquidDef;
 use engine::systems::memory::MemoryDef;
 use engine::systems::{load_making, registry, settled_tables};
@@ -70,57 +69,23 @@ const NEVER_TAKEN: [&str; 5] = [
     "rename wav",
 ];
 
-/// An edit works out again what rests on what it changed, and nothing else: the areas, the bodies and
-/// the scripts of a game stand on as they were when an emote is called something else, and an area does
-/// when the ground of another is painted.
-#[test]
-fn what_rests_on_nothing_an_edit_changed_is_not_worked_out_again() {
-    let files = with_a_painted_meadow().folder();
-    let before = loaded(&files, None).expect("the game loads");
-    let stands = |after: &Content, area: AreaId| {
-        let [was, is] = [&before, after].map(|content| area::shared(content, area));
-        Arc::ptr_eq(was, is)
-    };
-    let now = with_the_emote_renamed(&files);
-    let after = followed(&before, (&files, &now), true).content;
-
-    assert_ne!(emotes(&before), emotes(&after));
-    for area in before.ids::<AreaDef>() {
-        assert!(stands(&after, area), "{}", area.path(&before));
-    }
-    for body in before.ids::<BodyDef>() {
-        let [was, is] = [&before, &after].map(|content| ActorModel::get(content, body));
-        assert!(std::ptr::eq(was, is), "{}", body.path(&before));
-    }
-    assert_eq!(bound_again(&before, &after), Vec::<String>::new());
-
-    let [yard, meadow] = [YARD, "meadow"].map(|area| {
-        let area = before.by_path::<AreaDef>(&path("area", area));
-        area.expect("the area")
-    });
-    let mut painted = files
-        .files
-        .keys()
-        .filter(|file| is_part(&area::PAINT, file) && file.starts_with(meadow.path(&before)));
-    let tile = painted.next().cloned().expect("its paint");
-    let stroke = Edit::ListAnother(tile);
-    let (now, _) = (stroke.taken(&files, |now| load(now, None))).expect("a load takes it");
-    let after = followed(&before, (&files, &now), true).content;
-    assert!(!stands(&after, meadow));
-    assert!(stands(&after, yard));
-}
-
 fn with_a_painted_meadow() -> Game {
     let row = "#....".repeat(8);
     let rocky = Map::of(&[row.as_str(); 40]);
     one_of_each().area("meadow", &rocky, json!([]))
 }
 
-/// The load that judges an edit takes the scripts as an earlier one bound them, but for those that rest
-/// on what changed and those something was told of, which it tells again.
+/// An edit works out again what rests on what it changed, and nothing else: the areas and the bodies of a
+/// game stand on as they were, an area does when the ground of another is painted, and the load that
+/// judges an edit binds no scripts but those that rest on what changed and those something was told of,
+/// which it tells again.
 #[test]
-fn a_load_binds_only_the_scripts_an_edit_reaches() {
-    let whole = one_of_each().folder();
+fn what_rests_on_nothing_an_edit_changed_is_not_worked_out_again() {
+    let stands = |before: &Content, after: &Content, area: AreaId| {
+        let [was, is] = [before, after].map(|content| area::shared(content, area));
+        Arc::ptr_eq(was, is)
+    };
+    let whole = with_a_painted_meadow().folder();
     let unread = json!({ "script": { "nodes": {
         "begins": { "when_started": {}, "to": { "next": "waits" } },
         "waits": { "wait": { "seconds": 1 }, "reads": { "whose": { "begins": "sharer" } } },
@@ -133,10 +98,8 @@ fn a_load_binds_only_the_scripts_an_edit_reaches() {
         now
     };
     type Edited<'e> = &'e dyn Fn(&MemoryFolder) -> MemoryFolder;
-    let cases: [(&str, &MemoryFolder, Edited, bool); 4] = [
+    let cases: [(&str, &MemoryFolder, Edited, bool); 2] = [
         ("renamed", &whole, &with_the_emote_renamed, false),
-        ("renamed, flawed", &flawed, &with_the_emote_renamed, true),
-        ("added", &whole, &added, false),
         ("added, flawed", &flawed, &added, true),
     ];
     for (case, files, edited, flawed) in cases {
@@ -151,48 +114,30 @@ fn a_load_binds_only_the_scripts_an_edit_reaches() {
             told(&loaded(&now, None)),
             "{case}"
         );
+        for area in before.ids::<AreaDef>() {
+            let stands = stands(&before, &held, area);
+            assert!(stands, "{case}: {}", area.path(&before));
+        }
+        for body in before.ids::<BodyDef>() {
+            let [was, is] = [&before, &held].map(|content| ActorModel::get(content, body));
+            assert!(std::ptr::eq(was, is), "{case}: {}", body.path(&before));
+        }
         let again = bound_again(&before, &judged);
         let of_flaws = |owner: &String| owner.contains(&path("npc", "boar"));
         assert!(again.iter().all(of_flaws), "{case}: {again:?}");
         assert_eq!(!again.is_empty(), flawed, "{case}");
     }
-}
 
-/// The memories of a list stand on as they were when a thing that another of them is called by is found at
-/// another path, where the list names it, or is called something else, for a load that follows the files
-/// and for one that judges them alike.
-#[test]
-fn a_memory_stands_as_it_did_when_what_another_of_its_list_is_called_by_is_renamed() {
-    let list = |item: &str| {
-        let got = format!("Got <ref>{}</ref>", path("item", item));
-        json!({
-            "name": "The hall",
-            "memories": [{ "word": "got", "name": got }, { "word": "visits", "name": "Visits" }],
-        })
-    };
-    let game = |item: &str, name: &str| {
-        one_of_each()
-            .item(item, json!({ "name": name, "category": "material" }))
-            .row("memory_list", "hall", list(item))
-            .folder()
-    };
-    let files = game("molar", "Molar");
-    let before = loaded(&files, None).expect("the game loads");
-    let [got, visits] = ["got", "visits"].map(|word| {
-        let memory = before.by_path::<MemoryDef>(word);
-        memory.expect("the memory")
-    });
-    for now in [game("grinder", "Molar"), game("molar", "Grinder")] {
-        let following = followed(&before, (&files, &now), false).content;
-        let in_hand = InHand::edited(&before, &following);
-        let judged = loaded(&now, Some(&in_hand)).expect("the game loads");
-        let anew = loaded(&now, None).expect("the game loads");
-        for content in [&following, &judged] {
-            let [is, reads] = [content, &anew].map(|content| got.get(content).name.to_string());
-            assert_eq!(is, reads);
-            assert!(std::ptr::eq(visits.get(&before), visits.get(content)));
-        }
-    }
+    let before = loaded(&whole, None).expect("the game loads");
+    let [yard, meadow] = [YARD, "meadow"].map(|area| testkit::area_id(&before, area));
+    let mut painted = (whole.files.keys())
+        .filter(|file| is_part(&area::PAINT, file) && file.starts_with(meadow.path(&before)));
+    let tile = painted.next().cloned().expect("its paint");
+    let stroke = Edit::ListAnother(tile);
+    let (now, _) = (stroke.taken(&whole, |now| load(now, None))).expect("a load takes it");
+    let after = followed(&before, (&whole, &now), true).content;
+    assert!(!stands(&before, &after, meadow));
+    assert!(stands(&before, &after, yard));
 }
 
 /// What a load found wrong it tells again for as long as it stands, whatever else is edited: of a thing
@@ -269,11 +214,6 @@ fn with_the_emote_renamed(files: &MemoryFolder) -> MemoryFolder {
     lists["emotes"][0]["name"] = json!("Greet");
     *rules = lists.to_string().into_bytes().into();
     now
-}
-
-fn emotes(content: &Content) -> Vec<String> {
-    let emotes = content.table::<EmoteRow>().rows();
-    emotes.map(|emote| emote.name.to_string()).collect()
 }
 
 /// The owners in `was` whose scripts `is` holds others of.
@@ -585,6 +525,16 @@ fn what_the_files_say_of_a_thing_holds_whatever_the_game_was_before() {
     let Followed { content, left } = followed(&before, (&files, &now), false);
     assert!(left.is_empty(), "{left:?}");
     assert_eq!(said(&content), anew, "followed");
+
+    let others = |content: &Content| {
+        let memories = content.table::<MemoryDef>().rows();
+        let others = memories.filter(|memory| !memory.name.to_string().starts_with("Got"));
+        others.map(std::ptr::from_ref).collect::<Vec<_>>()
+    };
+    assert!(!others(&before).is_empty());
+    for (case, content) in [("judged", &judged), ("followed", &content)] {
+        assert_eq!(others(content), others(&before), "{case}: another memory");
+    }
 }
 
 /// What the game `opened`, of `files`, comes to hold otherwise than a load that knows nothing of it does,

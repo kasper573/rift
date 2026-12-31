@@ -268,8 +268,10 @@ fn the_default_of_each_kind_has_a_page_where_what_only_a_thing_can_say_takes_no_
         let things = support::files(&mut editor).index().paths_of(table).count();
         assert_eq!(page.thing.starts, Some(things), "{table}");
         if let Some(pointer) = essential {
-            let stands = page.field(pointer).stands.state();
+            let field = page.field(pointer);
+            let stands = field.stands.state();
             assert!(matches!(stands, FieldState::NotHere { .. }), "{table}");
+            assert!(field.mark.is_none() && field.offer.is_none(), "{table}");
         }
     }
 
@@ -565,6 +567,16 @@ fn a_building_is_built_part_by_part_of_what_can_be_built_into_it() {
     let strewn = &page.file(&mut editor)["dressing"][0]["scatter"]["props"];
     assert_eq!(*strewn, json!([path("prop", "plank")]));
     support::settled(&mut editor);
+
+    let mut page = Page::of(&mut editor, "building", "shed");
+    for part in ["Windows", "Stairs", "Posts"] {
+        page.add(&mut editor, part);
+        assert_eq!(support::refused(&mut editor), None, "{part}");
+        let begun = &page.file(&mut editor)[part.to_lowercase()];
+        assert!(begun.is_object(), "{part}: {begun}");
+    }
+    let windows = &page.file(&mut editor)["windows"]["prop"];
+    assert_eq!(*windows, json!(path("prop", "pane")));
 }
 
 #[test]
@@ -777,21 +789,6 @@ fn a_click_on_a_part_of_a_building_in_its_picture_opens_its_row() {
         let (_, shown) = editor.form.landing.marked().expect("a row opened");
         assert!(shown.is_some(), "the page shows its {part}");
     }
-}
-
-#[test]
-fn a_part_of_a_building_begins_as_something_it_can_be() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(street_with_openings(), &scratch);
-    let mut page = Page::of(&mut editor, "building", "shed");
-    for part in ["Windows", "Stairs", "Posts"] {
-        page.add(&mut editor, part);
-        assert_eq!(support::refused(&mut editor), None, "{part}");
-        let begun = &page.file(&mut editor)[part.to_lowercase()];
-        assert!(begun.is_object(), "{part}: {begun}");
-    }
-    let windows = &page.file(&mut editor)["windows"]["prop"];
-    assert_eq!(*windows, json!(path("prop", "pane")));
 }
 
 /// What only a slab has under it is not offered for a floor that is the ground levelled,

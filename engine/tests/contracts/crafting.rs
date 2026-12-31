@@ -1,5 +1,5 @@
 use bevy_ecs::prelude::*;
-use engine::core::content::{Content, LoadReport};
+use engine::core::content::Content;
 use engine::core::units::Seconds;
 use engine::core::vfx::{VfxShaderDef, VfxShaderId};
 use engine::systems::actor::skeleton::MoveName;
@@ -546,13 +546,13 @@ fn the_loader_refuses_recipes_that_loop_repeat_or_profit_books_no_script_opens_a
         ),
     ];
     for (rule, added) in cases {
-        let report = refused(game(|book| {
+        let report = Game::refused(game(|book| {
             book["recipes"]
                 .as_array_mut()
                 .expect("recipes")
                 .push(added.clone());
         }));
-        assert_eq!(rules(&report), [rule], "{added}");
+        assert_eq!(testkit::rules(&report), [rule], "{added}");
     }
 
     let unopened = game(|_| {}).whole().row(
@@ -560,7 +560,7 @@ fn the_loader_refuses_recipes_that_loop_repeat_or_profit_books_no_script_opens_a
         "spare",
         json!({ "mark": testkit::mark("anvil"), "work": "forge", "recipes": [] }),
     );
-    let report = refused(unopened);
+    let report = Game::refused(unopened);
     assert!(
         report
             .errors
@@ -570,28 +570,37 @@ fn the_loader_refuses_recipes_that_loop_repeat_or_profit_books_no_script_opens_a
         "{report}"
     );
 
-    let elsewhere = refused(game(|_| {}).edit("npc", "carpenter", |carpenter| {
+    let elsewhere = Game::refused(game(|_| {}).edit("npc", "carpenter", |carpenter| {
         carpenter["script"]["nodes"]["open_crafting"]["open_crafting"]["books"][0]["items"] =
             json!([path("item", "blade")]);
     }));
-    assert_eq!(rules(&elsewhere), ["not in the book"]);
+    assert_eq!(testkit::rules(&elsewhere), ["not in the book"]);
 
-    let unmoved = refused(game(|_| {}).edit("work", "forge", |work| work["move"] = json!("knit")));
-    assert_eq!(rules(&unmoved), ["undeclared play"]);
+    let unmoved =
+        Game::refused(game(|_| {}).edit("work", "forge", |work| work["move"] = json!("knit")));
+    assert_eq!(testkit::rules(&unmoved), ["undeclared play"]);
 
     for (rule, recipe) in [
         ("unknown recipe", "daggr"),
         ("not a mastery recipe", "sword"),
     ] {
-        let by_skill = refused(game(|_| {}).edit("skill", "bladework", |skill| {
+        let by_skill = Game::refused(game(|_| {}).edit("skill", "bladework", |skill| {
             skill["masters"][0]["recipe"] = json!(recipe);
         }));
-        assert_eq!(rules(&by_skill), [rule], "a skill's mastery of {recipe}");
-        let by_script = refused(game(|_| {}).edit("npc", "scribe", |scribe| {
+        assert_eq!(
+            testkit::rules(&by_skill),
+            [rule],
+            "a skill's mastery of {recipe}"
+        );
+        let by_script = Game::refused(game(|_| {}).edit("npc", "scribe", |scribe| {
             scribe["script"]["nodes"]["teach"]["teach_recipe"]["recipe"] = json!(recipe);
         }));
-        assert_eq!(rules(&by_script), [rule], "a script's mastery of {recipe}");
-        let by_character = refused(game(|_| {}).row(
+        assert_eq!(
+            testkit::rules(&by_script),
+            [rule],
+            "a script's mastery of {recipe}"
+        );
+        let by_character = Game::refused(game(|_| {}).row(
             "test_character",
             "journeyman",
             json!({
@@ -601,7 +610,7 @@ fn the_loader_refuses_recipes_that_loop_repeat_or_profit_books_no_script_opens_a
             }),
         ));
         assert_eq!(
-            rules(&by_character),
+            testkit::rules(&by_character),
             [rule],
             "a character's mastery of {recipe}"
         );
@@ -830,18 +839,6 @@ fn forge(game: Game) -> Sim {
     engine::systems::spawn_scripts(&mut sim.world);
     held_ground::hold_whole(&mut sim.world);
     sim
-}
-
-fn refused(game: Game) -> LoadReport {
-    game.try_load().err().expect("refused")
-}
-
-fn rules(report: &LoadReport) -> Vec<&str> {
-    report
-        .errors
-        .iter()
-        .map(|error| error.problem.rule)
-        .collect()
 }
 
 /// Talks to `keeper` until their crafting prompt stands open.

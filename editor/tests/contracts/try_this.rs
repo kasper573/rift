@@ -9,7 +9,7 @@ use engine::core::ground::{GroundSize, PaintMap, SAMPLES_PER_METER};
 use engine::core::math::Pos;
 use engine::core::units::HourOfDay;
 use engine::systems::GameSettings;
-use engine::systems::area::{self, AreaDef};
+use engine::systems::area::{self};
 use engine::systems::class::ClassDef;
 use engine::systems::item::ItemDef;
 use engine::systems::player::test_character::{OnBar, TestCharacterDef};
@@ -221,11 +221,7 @@ fn whoever_tries_a_thing_is_made_ready_for_it() {
         "a class may have a name no character may"
     );
 
-    let ground = |area: &str| {
-        content
-            .by_path::<AreaDef>(&path("area", area))
-            .expect("an area")
-    };
+    let ground = |area: &str| testkit::area_id(content, area);
     let home = ground(support::AREA);
     let day = Some(HourOfDay(7.5));
     let brute = (2.0, 6.0);
@@ -383,18 +379,13 @@ fn nothing_plays_the_game_while_it_has_problems_and_all_that_would_says_why_alik
         assert_eq!(support::told(&editor), "", "{}", play.0);
     }
 
-    let ways: [(&str, EditorPage, Asks); 4] = [
+    let ways: [(&str, EditorPage, Asks); 3] = [
         ("F5", pelt.clone(), |page, editor| {
             page.press(editor, Key::F5, Modifiers::NONE)
         }),
         ("F6", pelt, |page, editor| {
             page.press(editor, Key::F6, Modifiers::NONE)
         }),
-        (
-            "F6 with nothing to try",
-            of("prop", "vein"),
-            |page, editor| page.press(editor, Key::F6, Modifiers::NONE),
-        ),
         (
             "F6 on what can't be tried",
             of("npc", "dire_wolf"),

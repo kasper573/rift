@@ -129,6 +129,16 @@ fn a_skill_is_refused_where_what_it_states_means_nothing_for_how_it_is_used() {
             "basic attack with a cooldown",
         ),
         (
+            "a basic attack that uses items up",
+            strikes(),
+            json!({
+                "target": "enemy",
+                "basic_attack": true,
+                "uses_up": [{ "item": path("item", "sword"), "count": 1 }],
+            }),
+            "basic attack that uses items up",
+        ),
+        (
             "numbers for fewer ranks",
             strikes(),
             json!({ "points": [1, 1, 1], "power": [1.0, 2.0] }),

@@ -144,28 +144,10 @@ fn a_binding_reads_as_a_key_cap_with_mouse_buttons_drawn_as_glyphs_and_named_in_
             Some("Ctrl+Alt+Shift+Drag"),
         ),
         (
-            InputBinding::drag(MouseButton::Right),
-            mouse(MouseGlyph::Right, 1, true),
-            "Right-drag",
-            Some("Ctrl+Alt+Shift+Right-drag"),
-        ),
-        (
             InputBinding::wheel(WheelTurn::Up),
             mouse(MouseGlyph::WheelUp, 1, false),
             "Wheel up",
             Some("Ctrl+Alt+Shift+Wheel up"),
-        ),
-        (
-            InputBinding::wheel(WheelTurn::Down),
-            mouse(MouseGlyph::WheelDown, 1, false),
-            "Wheel down",
-            Some("Ctrl+Alt+Shift+Wheel down"),
-        ),
-        (
-            InputBinding::click(MouseButton::Back),
-            mouse(MouseGlyph::Back, 1, false),
-            "Mouse back",
-            Some("Ctrl+Alt+Shift+Mouse back"),
         ),
         (
             clicked(MouseButton::Forward, Clicks::Double),

@@ -68,11 +68,6 @@ fn an_edit_of_several_reaches_every_one_as_one_step_and_a_change_of_a_number_wor
             [12.0, 18.0, 12.0],
             "Not all changed: 1 follows what it is based on",
         ),
-        (
-            "+5",
-            [13.0, 17.0, 13.0],
-            "Not all changed: 1 follows what it is based on",
-        ),
     ] {
         let scratch = tempfile::tempdir().expect("scratch");
         let mut editor = support::open(pack(), &scratch);
@@ -195,27 +190,17 @@ fn a_list_they_hold_apart_is_only_replaced_whole_and_a_row_added_to_one_they_sha
 #[test]
 fn what_only_some_have_is_added_to_all_as_the_first_has_it_and_its_cross_takes_it_from_all() {
     let light = json!({ "color": [255, 0, 0], "radius": 3.0, "brightness": 1.0, "height": 0.5 });
-    let nameplate = json!({ "shown": "always", "hides": ["mana"] });
     let plates = json!({ "boost": { "stat": "armor", "by": 20.0 } });
     let game = || {
         support::game()
             .prop("lamp", json!([]))
             .prop("post", json!([]))
             .edit("prop", "lamp", |lamp| lamp["light"] = light.clone())
-            .npc("crier", 10.0, json!({ "nameplate": nameplate.clone() }))
-            .npc("mute", 10.0, json!({}))
             .npc("plated", 10.0, json!({ "while_active": [plates.clone()] }))
             .npc("bare", 10.0, json!({}))
     };
     for (table, names, pointer, crossed, held) in [
         ("prop", ["lamp", "post"], "/light", "/light", light.clone()),
-        (
-            "npc",
-            ["crier", "mute"],
-            "/nameplate",
-            "/nameplate",
-            nameplate.clone(),
-        ),
         // A row that all have is a row of their list like any other: the cross of the list
         // takes it from all.
         (

@@ -49,9 +49,7 @@ fn an_areas_ground_and_what_stands_on_it_come_to_life_as_a_player_comes_near_and
     );
     assert!(held(&sim.world, Pos::new(20.0, 6.0)));
     assert!(!held(&sim.world, Pos::new(540.0, 6.0)));
-    let field = content
-        .by_path::<AreaDef>(&path("area", "field"))
-        .expect("the area loads");
+    let field = testkit::area_id(&content, "field");
     let walks_held = || area::load(&content, field).walks_held().held;
     let (entities, ground, walks) = (
         sim.world.entities().len(),
@@ -121,6 +119,15 @@ fn ground_that_comes_to_be_held_comes_to_life_a_little_each_tick_and_an_arrival_
     );
 
     warp(&mut sim.world, hero, Place::ground(field_id, far)).expect("a warp within the area");
+    assert!(
+        !held(&sim.world, far),
+        "the warp held the far ground in the tick it was asked in"
+    );
+    assert_eq!(
+        position(&sim.world, hero),
+        Some(far),
+        "stands there meanwhile"
+    );
     let conn = sim.conn(1);
     sim.send(conn, AreaDrawn);
     let mut most_in_a_tick = 0;
@@ -165,48 +172,6 @@ fn every_world_of_an_area_walks_its_ground_at_once_whichever_of_them_works_it_ou
             "round {round}: {underfoot:?}"
         );
     }
-}
-
-#[test]
-fn a_warp_to_ground_not_held_yet_puts_the_player_down_once_the_region_holds_it_the_tick_going_on() {
-    let content = Game::new()
-        .area("field", &Map::open(600, 12), json!([]))
-        .hero("field", 4.0, 6.0)
-        .load_to_play();
-    let mut sim = Sim::new(content.clone());
-    sim.serve("field").accept::<AreaDrawn>().add((
-        sleep::settle,
-        held_ground::settle,
-        area::warp::landings,
-        player::arrival_holds,
-    ));
-    let field_id = sim.id::<AreaDef>("field");
-    let hero = sim.join(1);
-    sim.tick();
-    let far = Pos::new(540.0, 6.0);
-    assert!(!held(&sim.world, far), "the far ground held already");
-
-    warp(&mut sim.world, hero, Place::ground(field_id, far)).expect("a warp within the area");
-    assert!(
-        !held(&sim.world, far),
-        "the warp held the far ground in the tick it was asked in"
-    );
-    assert_eq!(
-        position(&sim.world, hero),
-        Some(far),
-        "stands there meanwhile"
-    );
-    let conn = sim.conn(1);
-    sim.send(conn, AreaDrawn);
-    sim.tick();
-    assert!(
-        commands_locked(&sim.world, hero),
-        "let go before it was put down"
-    );
-
-    sim.tick_until(|world| !commands_locked(world, hero));
-    assert!(held(&sim.world, far));
-    assert_eq!(position(&sim.world, hero), Some(far));
 }
 
 /// A world stepped by the tick waits for its ground, however long the threads that work it out

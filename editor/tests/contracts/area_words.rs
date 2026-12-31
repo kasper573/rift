@@ -266,43 +266,17 @@ fn what_different_kinds_share_is_edited_as_one() {
     assert_eq!(thing.scale, 2.0, "what they don't share stays");
 }
 
-#[test]
-fn a_place_of_any_shape_takes_fog() {
-    let corner = |x: f64, y: f64| json!({ "x": x, "y": y });
-    let slope = json!([corner(1.0, 1.0), corner(6.0, 1.0), corner(1.0, 6.0)]);
-    let scene = json!([{ "type": "place", "safe": true, "outlines": [slope] }]);
-    let game = support::game().area(support::AREA, &Map::open(8, 8), scene);
-    let scratch = tempfile::tempdir().expect("a scratch folder");
-    let mut editor = support::open(game, &scratch);
-    let mut frames = Frames::new(egui::vec2(1600.0, 1600.0));
-    editor.select_nodes(&area(), vec!["/0".to_owned()]);
-    let mut frame =
-        |events: Vec<egui::Event>| support::area_frames(&mut frames, &mut editor, &area(), events);
-    frame(Vec::new());
-    let opener = frame(Vec::new()).nth("+ Add", 0);
-    for events in support::click(opener) {
-        frame(events);
-    }
-    frame(vec![egui::Event::Text("Fog".to_owned())]);
-    let offered = frame(Vec::new()).choice("Fog");
-    for events in support::click(offered) {
-        frame(events);
-    }
-    assert_eq!(support::refused(&mut editor), None);
-    let scene = support::scene(&editor, &area());
-    let Some(AreaModule::Place(place)) = scene[0].as_module() else {
-        panic!("the scene holds the place");
-    };
-    assert!(place.fog.is_some());
-}
-
 /// What is added to a thing whose kind has none of it is whole at once: the game takes it as it
 /// stands, and nothing on the panel says the kind has it. A condition is none until one
 /// is typed on its line, so the thing stays where it is.
 #[test]
 fn what_a_kind_has_none_of_is_whole_when_added_and_a_condition_waits_until_it_is_typed() {
-    let scene =
-        json!([{ "type": "thing", "prop": path("prop", "crate"), "at": { "x": 4.0, "y": 4.0 } }]);
+    let corner = |x: f64, y: f64| json!({ "x": x, "y": y });
+    let slope = json!([corner(1.0, 1.0), corner(6.0, 1.0), corner(1.0, 6.0)]);
+    let scene = json!([
+        { "type": "thing", "prop": path("prop", "crate"), "at": { "x": 4.0, "y": 4.0 } },
+        { "type": "place", "safe": true, "outlines": [slope] },
+    ]);
     let game = support::game()
         .prop("crate", testkit::box_footprint(1.0, 1.0))
         .area(support::AREA, &Map::open(8, 8), scene);
@@ -369,6 +343,15 @@ fn what_a_kind_has_none_of_is_whole_when_added_and_a_condition_waits_until_it_is
     let light = laid.light(&content.expect("the game loads"));
     let color = light.expect("the light reads").map(|light| light.color);
     assert_eq!(color, Some(Rgb::WHITE), "it lights what it falls on");
+
+    editor.select_nodes(&area(), vec!["/1".to_owned()]);
+    add(&mut frame, &mut editor, "Fog");
+    assert_eq!(support::refused(&mut editor), None, "a place of any shape");
+    let scene = support::scene(&editor, &area());
+    let Some(AreaModule::Place(place)) = scene[1].as_module() else {
+        panic!("the scene holds the place");
+    };
+    assert!(place.fog.is_some());
 }
 
 /// What stands in an area goes by the name players read wherever the page names it: on its row,

@@ -22,28 +22,6 @@ const TEN_PER_SECOND: TypingPace = TypingPace {
 };
 
 #[test]
-fn a_babbling_line_speaks_a_clip_per_letter_as_it_types() {
-    let mut app = voice_app();
-    let voice = low(&app);
-    app.world_mut().spawn((
-        Typewriter::default(),
-        StyledLine::plain_text("The quick brown fox"),
-        Babbling {
-            voice: voice.clone(),
-            place: SfxPlace::Interface,
-            rank: BabbleRank::Foremost,
-        },
-    ));
-
-    for _ in 0..80 {
-        app.update();
-    }
-
-    let heard = app.world().resource::<Heard>().0;
-    assert_eq!(heard, 16, "a clip for each of the sixteen letters");
-}
-
-#[test]
 fn a_line_babbles_the_same_letters_at_the_same_moments_whatever_the_frame_rate() {
     let sixty = spoken_at(
         Duration::from_millis(16),
@@ -66,37 +44,26 @@ fn a_line_babbles_the_same_letters_at_the_same_moments_whatever_the_frame_rate()
 fn a_line_cut_short_is_hushed_and_a_line_spoken_out_is_not() {
     let mut app = voice_app();
     let voice = low(&app);
-    let line = app
-        .world_mut()
-        .spawn((
-            Typewriter::default(),
-            StyledLine::plain_text("The quick brown fox"),
-            Babbling {
-                voice: voice.clone(),
-                place: SfxPlace::Interface,
-                rank: BabbleRank::Foremost,
-            },
-        ))
-        .id();
+    let speaks = || {
+        let line = StyledLine::plain_text("The quick brown fox");
+        let babbling = Babbling {
+            voice: voice.clone(),
+            place: SfxPlace::Interface,
+            rank: BabbleRank::Foremost,
+        };
+        (Typewriter::default(), line, babbling)
+    };
+    let line = app.world_mut().spawn(speaks()).id();
     for _ in 0..80 {
         app.update();
     }
+    let heard = app.world().resource::<Heard>().0;
+    assert_eq!(heard, 16, "a clip for each of the sixteen letters");
     app.world_mut().despawn(line);
     app.update();
     assert_eq!(app.world().resource::<Hushed>().0, 0, "a line spoken out");
 
-    let line = app
-        .world_mut()
-        .spawn((
-            Typewriter::default(),
-            StyledLine::plain_text("The quick brown fox"),
-            Babbling {
-                voice: voice.clone(),
-                place: SfxPlace::Interface,
-                rank: BabbleRank::Foremost,
-            },
-        ))
-        .id();
+    let line = app.world_mut().spawn(speaks()).id();
     for _ in 0..4 {
         app.update();
     }

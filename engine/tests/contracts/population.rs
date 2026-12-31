@@ -96,14 +96,8 @@ fn a_population_lives_only_on_terrains_its_area_paints() {
     let report = wolves_and_moss(Game::new())
         .area("wilds", &Map::open(40, 40), json!([wolves_on_moss()]))
         .hero("wilds", 1.0, 1.0)
-        .try_load()
-        .err()
-        .expect("a population on a terrain the area never paints");
-    let rules: Vec<&str> = report
-        .errors
-        .iter()
-        .map(|error| error.problem.rule)
-        .collect();
+        .refused();
+    let rules: Vec<&str> = testkit::rules(&report);
     assert_eq!(rules, ["lives on terrains the area doesn't paint"]);
 }
 

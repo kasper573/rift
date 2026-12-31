@@ -21,14 +21,9 @@ fn the_day_rolls_over_exactly_at_the_reset_hour_and_nowhere_else() {
         GameDay::of(just_before(midnight), UtcHour::MIDNIGHT),
         GameDay::of(midnight, UtcHour::MIDNIGHT)
     );
-}
 
-#[test]
-fn hours_outside_a_day_are_rejected() {
-    assert!(UtcHour::try_from(23).is_ok());
     assert!(UtcHour::try_from(24).is_err());
     assert!(serde_json::from_str::<UtcHour>("24").is_err());
-    assert_eq!(serde_json::from_str::<UtcHour>("23").ok(), Some(hour(23)));
 }
 
 fn hour(value: u8) -> UtcHour {

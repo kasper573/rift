@@ -83,13 +83,16 @@ fn a_file_the_loader_cannot_place_by_its_name_or_where_it_lies_is_refused() {
         cases.push((name.to_owned(), game().file(name, npc()), "invalid name"));
     }
     for (file, game, rule) in cases {
-        let report = refused(game);
+        let report = Game::refused(game);
         assert_eq!(only(&report, &file).0, rule, "{file}");
     }
     assert_eq!(
-        only(&refused(game().file("orc.ncp.json", "{}")), "orc.ncp.json")
-            .1
-            .as_deref(),
+        only(
+            &Game::refused(game().file("orc.ncp.json", "{}")),
+            "orc.ncp.json"
+        )
+        .1
+        .as_deref(),
         Some("\"npc\""),
         "an unknown type names the nearest"
     );
@@ -98,7 +101,7 @@ fn a_file_the_loader_cannot_place_by_its_name_or_where_it_lies_is_refused() {
     let content = game().file(numbered, npc()).load();
     assert!(content.by_path::<NpcDef>(numbered).is_some());
 
-    let report = refused(game().file("caves/a.md", "one").file("Caves/b.md", "two"));
+    let report = Game::refused(game().file("caves/a.md", "one").file("Caves/b.md", "two"));
     assert!(
         report
             .errors
@@ -107,7 +110,7 @@ fn a_file_the_loader_cannot_place_by_its_name_or_where_it_lies_is_refused() {
         "names that differ only by case clash: {report}"
     );
 
-    let report = refused(game().file("world/game.settings.json", "{}"));
+    let report = Game::refused(game().file("world/game.settings.json", "{}"));
     let error = report
         .errors
         .iter()
@@ -128,10 +131,6 @@ fn npc_fields(name: &str, model: &str) -> Vec<u8> {
         "leash": 8.0,
     }))
     .expect("json")
-}
-
-fn refused(game: Game) -> LoadReport {
-    game.try_load().err().expect("refused")
 }
 
 /// The rule and nearest value of the one problem with `file`.

@@ -148,7 +148,7 @@ fn a_step_asking_for_a_gesture_no_body_plays_is_refused() {
     let bowing = json!({ "animate": { "gesture": "bow" } });
     let said_bowing = json!({ "dialogue": { "text": "Welcome.", "gesture": "bow" } });
     for (asks, bow) in [("an animation", bowing), ("a line", said_bowing)] {
-        let report = game(json!([bow])).try_load().err().expect("refused");
+        let report = game(json!([bow])).refused();
         let rules: Vec<&str> = report
             .errors
             .iter()

@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use bevy::anti_alias::taa::TemporalAntiAliasing;
-use bevy::app::PluginsState;
 use bevy::asset::uuid::Uuid;
 use bevy::camera::visibility::RenderLayers;
 use bevy::camera::{ClearColorConfig, RenderTarget};
@@ -15,11 +14,10 @@ use bevy::image::ImageSampler;
 use bevy::math::DVec3;
 use bevy::prelude::*;
 use bevy::render::batching::gpu_preprocessing::GpuPreprocessingSupport;
-use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::pipelined_rendering::PipelinedRenderingPlugin;
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::render::{Render, RenderApp};
-use bevy::window::{ExitCondition, PrimaryWindow, WindowResolution};
+use bevy::window::{PrimaryWindow, WindowResolution};
 use engine::core::audio::playback::Listener;
 use engine::core::content::Content;
 use engine::core::ground::{
@@ -55,7 +53,7 @@ use engine::core::work::wait_for;
 use engine::systems::area::rain::{RainField, Shelter};
 use engine::systems::area::scenery::{self, Eyes, Restood, SceneryPlugin, ShowsProp, Sight};
 use engine::systems::area::sky::SkyNow;
-use engine::systems::area::{self, Area, AreaDef, PropDef};
+use engine::systems::area::{self, Area, PropDef};
 use noise::{Fbm, MultiFractal, NoiseFn, Perlin, RidgedMulti};
 use serde_json::json;
 use tempfile::TempDir;
@@ -731,15 +729,14 @@ enum Seen {
 /// A door bodies go through swings out of the way of one that comes to it, and shut again
 /// once it has gone: its leaf fills its doorway until a body stands before it, turns aside into
 /// the house, away from the body, and fills the doorway again behind it, while the frame round
-/// it stands where it stood throughout. Which part of its model is the leaf is the door's to say:
-/// once an edit names another, that one swings and the rest stands.
+/// it stands where it stood throughout.
 #[test]
 #[ignore = "needs a graphics card"]
 fn a_door_bodies_go_through_swings_out_of_the_way_of_one_that_comes_to_it_and_shut_behind_it() {
     let gpu = crate::gpu::exclusive();
     let middle = ORIGIN.world_point(DOOR, Meters(1.0));
     let eye = ORIGIN.world_point(Pos::new(DOOR.x, DOOR.y + 8.0), Meters(3.0));
-    let mut staged = stage(&gpu, doored("leaf"), eye, middle, plain_video());
+    let mut staged = stage(&gpu, doored(), eye, middle, plain_video());
     let jambs = [-JAMB_OFF, JAMB_OFF]
         .map(|off| ORIGIN.world_point(Pos::new(DOOR.x + f64::from(off), DOOR.y), Meters(1.0)));
     let red = |[r, g, b]: [f32; 3]| r > 2.0 * g && r > 2.0 * b;
@@ -777,14 +774,6 @@ fn a_door_bodies_go_through_swings_out_of_the_way_of_one_that_comes_to_it_and_sh
         "and shut again once no body of its storey is near: {behind} of {shut} pixels"
     );
     assert_eq!(framing, frame, "the frame round it as it was");
-
-    staged.edited(doored("frame"));
-    let (still, framing) = door_shown(&mut staged, &[before_it]);
-    assert!(
-        still * 10 > shut * 9,
-        "what was the leaf stands in the doorway: {still} of {shut} pixels"
-    );
-    assert_ne!(framing, frame, "and the frame, the leaf now, stands aside");
 }
 
 /// Doors that share a model each swing the part of it that they name their leaf: one based on
@@ -848,7 +837,7 @@ fn a_lamps_shadows_follow_what_casts_them_and_are_drawn_only_as_it_changes() {
     let before_it = Pos::new(DOOR.x, DOOR.y + 1.8);
     let ground = ORIGIN.world_point(before_it, Meters(0.0));
     let eye = ORIGIN.world_point(Pos::new(DOOR.x, DOOR.y + 8.0), Meters(5.0));
-    let mut staged = stage(&gpu, at_night(doored("leaf")), eye, ground, plain_video());
+    let mut staged = stage(&gpu, at_night(doored()), eye, ground, plain_video());
     let within = ORIGIN.world_point(Pos::new(DOOR.x, DOOR.y - 2.0), Meters(1.2));
     let lamp = shining(staged.app.world_mut(), within, Meters(12.0));
     let mut shown = |lamp_at: Vec3, bodies: &[StoreyPos]| {
@@ -1154,23 +1143,11 @@ fn bevy_readies_and_softens_a_lamps_shadows_as_the_engine_reckons() {
     let gpu = crate::gpu::exclusive();
     let mut app = App::new();
     app.add_plugins(
-        DefaultPlugins
-            .set(WindowPlugin {
-                primary_window: None,
-                exit_condition: ExitCondition::DontExit,
-                ..default()
-            })
-            .disable::<bevy::winit::WinitPlugin>()
-            .disable::<bevy::log::LogPlugin>()
+        gpu.plugins()
             // Run beside the app, the render world can't be read from it.
-            .disable::<PipelinedRenderingPlugin>()
-            .set(gpu.renderer()),
+            .disable::<PipelinedRenderingPlugin>(),
     );
-    while app.plugins_state() != PluginsState::Ready {
-        bevy::tasks::tick_global_task_pools_on_main_thread();
-    }
-    app.finish();
-    app.cleanup();
+    crate::gpu::make_ready(&mut app);
     let world = app.sub_app_mut(RenderApp).world_mut();
     let mut drawing = world
         .resource_mut::<Schedules>()
@@ -1480,9 +1457,7 @@ impl Staged {
     /// stands, or stood anew beside it until it shows all it does.
     fn edited(&mut self, game: Game) -> Restood {
         let content = game.load();
-        let id = content
-            .by_path::<AreaDef>(&path("area", "field"))
-            .expect("the field loads");
+        let id = testkit::area_id(&content, "field");
         let area =
             wait_for(|off| area::picture(&content, area::Pictured::Area(id), area::Kept::All, off))
                 .expect("the field is pictured")
@@ -1522,31 +1497,7 @@ impl Staged {
 
     /// Reads the camera's picture as it shows next, smoothed over the frames before.
     fn read(&mut self) -> Picture<'_> {
-        let readback = self
-            .app
-            .world_mut()
-            .spawn(Readback::texture(self.image.clone()))
-            .id();
-        assert!(
-            settle(&mut self.app, Duration::from_secs(60), |app| {
-                app.world()
-                    .resource::<Read>()
-                    .0
-                    .iter()
-                    .any(|(entity, _)| *entity == readback)
-            }),
-            "the picture is read back"
-        );
-        let pixels = self
-            .app
-            .world_mut()
-            .resource_mut::<Read>()
-            .0
-            .iter()
-            .find(|(entity, _)| *entity == readback)
-            .map(|(_, pixels)| pixels.clone())
-            .expect("the picture");
-        self.app.world_mut().despawn(readback);
+        let pixels = crate::gpu::read_back(&mut self.app, self.image.clone());
         assert_eq!(
             pixels.len(),
             (SIDE * SIDE * 4) as usize,
@@ -1774,9 +1725,7 @@ struct Cast {
 
 impl Land {
     fn of(content: &Content) -> Land {
-        let id = content
-            .by_path::<AreaDef>(&path("area", "field"))
-            .expect("the field loads");
+        let id = testkit::area_id(content, "field");
         Land {
             area: wait_for(|off| {
                 area::picture(content, area::Pictured::Area(id), area::Kept::All, off)
@@ -2198,58 +2147,38 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
     let profile = tempfile::tempdir().expect("a scratch profile");
     game.write_to(folder.path());
     let content = game.load();
-    let id = content
-        .by_path::<AreaDef>(&path("area", "field"))
-        .expect("the field loads");
+    let id = testkit::area_id(&content, "field");
     let area =
         wait_for(|off| area::picture(&content, area::Pictured::Area(id), area::Kept::All, off))
             .expect("the field is pictured")
             .area;
     let mut app = App::new();
     engine::core::assets::serve_folder(&mut app, folder.path());
-    app.add_plugins(
-        DefaultPlugins
-            .set(WindowPlugin {
-                primary_window: None,
-                exit_condition: ExitCondition::DontExit,
-                ..default()
-            })
-            .disable::<bevy::winit::WinitPlugin>()
-            .disable::<bevy::log::LogPlugin>()
-            .set(gpu.renderer()),
-    )
-    .insert_resource(Rng::new(testkit::drawn_seed()))
-    .insert_resource(Handoff::NextFrame)
-    .insert_resource(Profile(profile.path().to_path_buf()))
-    .add_plugins((
-        WorldScenePlugin,
-        VfxRenderPlugin,
-        SceneryPlugin,
-        FrameSamplingPlugin,
-    ))
-    .insert_resource(testkit::look())
-    .insert_resource(content.clone())
-    .insert_resource(video)
-    .insert_resource(CloudDrift::carried_for(0.0))
-    .insert_resource(Daylight::Fixed)
-    .init_resource::<Read>()
-    .init_resource::<RainField>()
-    .init_resource::<Shelter>()
-    .init_resource::<Listener>()
-    .add_observer(|read: On<ReadbackComplete>, mut taken: ResMut<Read>| {
-        taken.0.push((read.entity, read.data.clone()));
-    });
+    app.add_plugins(gpu.plugins())
+        .insert_resource(Rng::new(testkit::drawn_seed()))
+        .insert_resource(Handoff::NextFrame)
+        .insert_resource(Profile(profile.path().to_path_buf()))
+        .add_plugins((
+            WorldScenePlugin,
+            VfxRenderPlugin,
+            SceneryPlugin,
+            FrameSamplingPlugin,
+        ))
+        .insert_resource(testkit::look())
+        .insert_resource(content.clone())
+        .insert_resource(video)
+        .insert_resource(CloudDrift::carried_for(0.0))
+        .insert_resource(Daylight::Fixed)
+        .init_resource::<RainField>()
+        .init_resource::<Shelter>()
+        .init_resource::<Listener>();
     let counts_on_the_card = Arc::new(AtomicBool::new(false));
     let counts = counts_on_the_card.clone();
     app.sub_app_mut(RenderApp)
         .add_systems(Render, move |support: Res<GpuPreprocessingSupport>| {
             counts.store(support.is_culling_supported(), Ordering::Relaxed);
         });
-    while app.plugins_state() != PluginsState::Ready {
-        bevy::tasks::tick_global_task_pools_on_main_thread();
-    }
-    app.finish();
-    app.cleanup();
+    crate::gpu::make_ready(&mut app);
     app.update();
     let world = app.world_mut();
     let mut image = Image::new_target_texture(SIDE, SIDE, TextureFormat::Rgba8UnormSrgb, None);
@@ -2572,8 +2501,8 @@ const BARN_DOOR: Pos<Meters> = Pos::new(25.0, 14.0);
 
 /// A field with a house of grey stone on it, a door bodies go through in its south wall: a red
 /// part in a blue frame, its model's part `leaf` the one that swings.
-fn doored(leaf: &str) -> Game {
-    let leaf = json!({ "leaf": leaf });
+fn doored() -> Game {
+    let leaf = json!({ "leaf": "leaf" });
     housed(&[DOOR], &[]).edit("prop", "door", |door| door["opening"] = leaf)
 }
 
@@ -2761,10 +2690,6 @@ fn house(kind: &str, door: Pos<Meters>) -> serde_json::Value {
 const LEAF: Vec3 = Vec3::new(1.6, 2.2, 0.1);
 const JAMB: Vec3 = Vec3::new(0.2, 2.4, 0.3);
 const JAMB_OFF: f32 = 0.9;
-
-/// What the camera read back, by the readback that asked for it.
-#[derive(Resource, Default)]
-struct Read(Vec<(Entity, Vec<u8>)>);
 
 /// The picture taken, and the world it was taken of, to tell where a point of it shows.
 /// Where a column's skyline shows, and the soonest and latest it would show were each pixel's

@@ -290,32 +290,21 @@ fn the_page_of_a_list_adds_copies_and_moves_its_memories() {
     window.press(&mut editor, Key::Enter, Modifiers::NONE);
     assert_eq!(words(&mut editor, &list("well")), ["seen", "caught"]);
     assert_eq!(miller(&mut editor), ["bribed", "grudge"]);
-    assert_eq!(file_of(&mut editor, &path("npc", "guard")), guard);
-    support::settled(&mut editor);
-}
 
-#[test]
-fn a_memory_is_dragged_onto_another_list() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(village(), &scratch);
     let of_memories = lists::list_of_kind("memory_list").expect("a list");
     lists::show_list(&mut editor, of_memories);
     editor.open_path(&list("miller"));
-    let mut window = Window::new(1600.0);
     let drawn = window.frame(&mut editor, Vec::new());
-    let name = drawn.at("Caught at it");
-    let grip = egui::pos2(
-        drawn.rect("Caught at it").expect("its name").left() - 24.0,
-        name.y,
-    );
-    let well = drawn.leftmost("The well");
-
-    for events in support::drag(grip, well) {
+    let name = drawn.rect("Bribed the miller").expect("its name");
+    let grip = egui::pos2(name.left() - 24.0, name.center().y);
+    for events in support::drag(grip, drawn.leftmost("The well")) {
         window.frame(&mut editor, events);
     }
-
-    assert_eq!(words(&mut editor, &list("well")), ["seen", "caught"]);
-    assert_eq!(words(&mut editor, &list("miller")), ["bribed", "grudge"]);
+    let dragged = words(&mut editor, &list("well"));
+    assert_eq!(dragged, ["seen", "caught", "bribed"]);
+    assert_eq!(miller(&mut editor), ["grudge"]);
+    assert_eq!(file_of(&mut editor, &path("npc", "guard")), guard);
+    support::settled(&mut editor);
 }
 
 /// What a memory's going leaves is told with what puts another in its place. A step on a page stays,

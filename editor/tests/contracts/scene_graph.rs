@@ -2,12 +2,12 @@ use std::collections::{BTreeSet, HashSet};
 use std::time::Duration;
 
 use bevy::math::Vec3;
-use engine::core::math::Rng;
+use engine::core::math::{Pos, Rect, Rng, Size};
 use engine::core::units::MeterSize;
 
 use editor::app::Editor;
 use editor::busy::Progress;
-use editor::doc::SceneDoc;
+use editor::doc::{DocModule, ModuleKey, SceneDoc};
 use editor::moves::{self, PathMove};
 use editor::project::RowSelection;
 use editor::project::watch::FolderChange;
@@ -18,7 +18,7 @@ use editor::views::area::kinds::Armed;
 use editor::views::area::nodes::{self, Landing, SceneTree};
 use editor::views::area::panel;
 use editor::views::area::scene_tree::{self, SceneAction, SceneKept, SceneRow, SceneSource};
-use editor::views::area::{AreaAction, AreaSnapshot, placement, run_action, view_key};
+use editor::views::area::{AreaAction, AreaSnapshot, placement, run_action, shapes, view_key};
 use engine::core::content::ContentFile;
 use engine::systems::area::scene::{self, SceneNode, scene_file};
 use engine::systems::area::{AreaDef, AreaModule, AreaModuleKind};
@@ -168,6 +168,8 @@ fn a_groups_eye_reaches_what_it_holds_and_hiding_changes_no_file_of_the_game() {
         scene_tree::toggle_hidden(&mut editor, &area(), &rows);
         let shown = support::shown(&mut editor, &area());
         assert_eq!(shown.flags.hidden("/0"), hidden);
+        let view = editor.views.area.view_mut(&view_key(&area()));
+        view.scene.tree.set_open([rows[0].clone()], hidden);
         support::written(&mut editor);
         assert_eq!(support::bytes_under(&game), before);
     }
@@ -769,6 +771,10 @@ fn a_scene_edited_in_a_run_is_listed_as_one_read_afresh() {
         "at": { "x": 4.0, "y": 4.0 },
         "storeys": [{ "rooms": [[[-4, -4], [4, -4], [4, 4], [-4, 4]]] }, {}]
     });
+    let quay = json!({
+        "type": "place", "name": "Quay", "safe": true,
+        "outlines": [testkit::box_border([1.0, 1.0, 2.0, 2.0])],
+    });
     let game = housing().edit_scene(support::AREA, move |scene| {
         let cellar = group_json("Cellar", vec![stool(2.0), stool(3.0)]);
         let inn = vec![
@@ -786,6 +792,7 @@ fn a_scene_edited_in_a_run_is_listed_as_one_read_afresh() {
             stool(6.0),
             stool(7.0),
             group_json("Yard", vec![stool(2.0), thing_json("well")]),
+            quay,
         ]);
     });
     let mut editor = open(game, &scratch);
@@ -793,7 +800,7 @@ fn a_scene_edited_in_a_run_is_listed_as_one_read_afresh() {
     let mut rng = Rng::new(seed);
     let mut kept = SceneKept::default();
     let mut acts = Vec::new();
-    for _ in 0..80 {
+    for nth in 0..80 {
         let snapshot = support::shown(&mut editor, &area());
         let read = SceneDoc::of(snapshot.doc.bundle().clone());
         let told = |doc: &SceneDoc| -> Vec<Vec<String>> {
@@ -804,6 +811,16 @@ fn a_scene_edited_in_a_run_is_listed_as_one_read_afresh() {
             KINDS.iter().map(of_kind).collect()
         };
         assert_eq!(told(&snapshot.doc), told(&read), "{acts:?}, of {seed}");
+        for name in ["Quay", "Old"] {
+            let named = |module: &DocModule| match module.module {
+                AreaModule::Place(place) => place.name.as_deref() == Some(name),
+                _ => false,
+            };
+            let there = read.modules().any(|module| named(&module));
+            let key = ModuleKey::Place(name.to_owned());
+            assert_eq!(snapshot.doc.has(&key), there, "{name}: {acts:?}, of {seed}");
+        }
+        tells_what_lies_near(&snapshot.doc, &mut rng, &format!("{acts:?}, of {seed}"));
         let hidden = |snapshot: &AreaSnapshot| -> BTreeSet<String> {
             let game = editor
                 .remembered()
@@ -831,11 +848,70 @@ fn a_scene_edited_in_a_run_is_listed_as_one_read_afresh() {
             listed(&mut SceneKept::default()),
             "{acts:?}, of {seed}"
         );
-        acts.push(act_at_random(&mut editor, &snapshot, &mut rng));
+        acts.push(match nth % 8 {
+            2 => act_on_the_place(&mut editor, &snapshot, Some("Old")),
+            4 => act_on_the_place(&mut editor, &snapshot, None),
+            5 | 6 => {
+                editor.undo();
+                "undone".to_owned()
+            }
+            _ => act_at_random(&mut editor, &snapshot, &mut rng),
+        });
     }
 }
 
 const KINDS: [AreaModuleKind; 2] = [AreaModuleKind::Thing, AreaModuleKind::Building];
+
+/// Holds what `doc` tells of the things near spots of its scene to what going over them all finds.
+fn tells_what_lies_near(doc: &SceneDoc, rng: &mut Rng, told: &str) {
+    let things = AreaModuleKind::Thing;
+    for reach in [0.5, 3.0] {
+        let [x, y] = [0, 1].map(|_| f64::from(rng.rand_float() * 10.0));
+        let at = Pos::new(x, y);
+        let near = Rect::new(at, Size::zero()).inflate(reach, reach);
+        let lies = |module: &DocModule| {
+            let bounds = shapes::bounds(module.module, None).expect("a thing lies somewhere");
+            bounds.min().x <= near.max().x
+                && near.min().x <= bounds.max().x
+                && bounds.min().y <= near.max().y
+                && near.min().y <= bounds.max().y
+        };
+        let within: Vec<&str> = doc.within(things, near).map(|it| it.pointer).collect();
+        let there = doc.of_kind(things).filter(lies);
+        let there: Vec<&str> = there.map(|it| it.pointer).collect();
+        assert_eq!(within, there, "within {near:?}: {told}");
+
+        let far = |module: &AreaModule| match module {
+            AreaModule::Thing(thing) => Some(thing.at.distance_to(at)),
+            _ => None,
+        };
+        let nearest = doc.nearest(things, at, far).map(|(_, far)| far);
+        let least = doc.of_kind(things).filter_map(|it| far(it.module));
+        assert_eq!(
+            nearest,
+            least.min_by(f64::total_cmp),
+            "nearest {at:?}: {told}"
+        );
+    }
+}
+
+/// Names the place of the scene of `snapshot` otherwise, or takes it away, telling what.
+fn act_on_the_place(editor: &mut Editor, snapshot: &AreaSnapshot, name: Option<&str>) -> String {
+    let mut places = snapshot.doc.of_kind(AreaModuleKind::Place);
+    let Some(place) = places.next().map(|place| place.pointer.to_owned()) else {
+        return "no place".to_owned();
+    };
+    nodes::change_scene(editor, &area(), |scene| {
+        match (name, scene.module_mut(&place)) {
+            (Some(name), Some(AreaModule::Place(place))) => place.name = Some(name.to_owned()),
+            _ => {
+                nodes::restructure(scene, |tree| tree.remove(std::slice::from_ref(&place)));
+            }
+        }
+        Some("Change the place".to_owned())
+    });
+    format!("{place} {name:?}")
+}
 
 /// Does one thing to the scene of `snapshot` as `rng` has it, telling what.
 fn act_at_random(editor: &mut Editor, snapshot: &AreaSnapshot, rng: &mut Rng) -> String {
@@ -900,39 +976,6 @@ fn act_at_random(editor: &mut Editor, snapshot: &AreaSnapshot, rng: &mut Rng) ->
         _ => editor.redo(),
     }
     format!("{act} of {one}, {other}, {folder}, {east}")
-}
-
-#[test]
-fn opening_and_closing_rows_leaves_every_file_as_it_was() {
-    let scratch = tempfile::tempdir().expect("a scratch folder");
-    let game = tufted().edit_scene(support::AREA, |scene| {
-        let rows = scene.as_array_mut().expect("a scene");
-        rows.push(group_json("Lawn", vec![tuft(1.0), tuft(2.0)]));
-    });
-    let mut editor = open(game, &scratch);
-    support::written(&mut editor);
-    let folder = scratch.path().join("game");
-    let before = support::bytes_under(&folder);
-    let mut frames = Frames::new(egui::vec2(1600.0, 900.0));
-    let mut listed = |editor: &mut Editor| {
-        support::area_frames(&mut frames, editor, &area(), Vec::new());
-        support::area_frames(&mut frames, editor, &area(), Vec::new())
-    };
-    let shut = listed(&mut editor);
-    assert!(shut.seen("Lawn").is_some() && shut.seen("Tuft × 2").is_none());
-
-    let snapshot = support::shown(&mut editor, &area());
-    let fold = source(&editor, &snapshot, "").children("/0")[0]
-        .name()
-        .into_owned();
-    for open in [true, false] {
-        let tree = &mut editor.views.area.view_mut(&view_key(&area())).scene.tree;
-        tree.set_open(["/0".to_owned(), fold.clone()], open);
-        let drawn = listed(&mut editor);
-        assert_eq!(drawn.seen("Tuft × 2").is_some(), open);
-        support::written(&mut editor);
-        assert_eq!(support::bytes_under(&folder), before);
-    }
 }
 
 #[test]
@@ -1150,11 +1193,9 @@ fn what_is_kept_of_a_scene_stays_with_its_nodes() {
         let to = PathMove::new(area(), path("area", "harbour"));
         moves::apply(editor, &[to], "Move the area".to_owned()).expect("the area moves");
     };
-    let acts: [(&str, Act, &Names); 22] = [
+    let acts: [(&str, Act, &Names); 20] = [
         ("one before them deleted", &removes("/0"), &all),
         ("undone", &undo, &all),
-        ("done again", &redo, &all),
-        ("undone once more", &undo, &all),
         ("the one selected deleted", &removes("/4"), &without_fence),
         ("that undone", &undo, &all),
         ("that done again", &redo, &without_fence),

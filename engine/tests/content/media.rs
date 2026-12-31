@@ -9,7 +9,7 @@ use testkit::{
 
 /// The rule and file of every error the game is refused for.
 fn refusals(game: Game) -> Vec<(&'static str, String)> {
-    let report = game.try_load().err().expect("refused");
+    let report = game.refused();
     report
         .errors
         .iter()
@@ -134,7 +134,7 @@ fn an_image_a_model_or_a_sound_that_cannot_be_read_whole_is_refused() {
     {
         let hit = path("sound", "hit");
         let twice = Game::new().sfx("hit").file(&format!("{hit}.flac"), wav());
-        let report = twice.try_load().err().expect("refused").to_string();
+        let report = twice.refused().to_string();
         assert!(
             report.contains("hit.sound.flac and hit.sound.wav"),
             "{report}"
@@ -144,7 +144,7 @@ fn an_image_a_model_or_a_sound_that_cannot_be_read_whole_is_refused() {
         assert_eq!(refusals(alone), [("missing file", format!("{hit}.json"))]);
 
         let other = Game::new().file(&format!("{hit}.ogg"), wav());
-        let report = other.try_load().err().expect("refused").to_string();
+        let report = other.refused().to_string();
         assert!(report.contains("a sound is a FLAC or a WAV"), "{report}");
     }
 }

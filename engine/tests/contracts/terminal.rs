@@ -158,52 +158,6 @@ fn a_command_runs_its_script_on_what_was_typed_and_says_why_it_cannot() {
     );
 }
 
-#[test]
-fn an_optional_input_without_a_default_is_read_only_where_its_script_asks_whether_it_is_given() {
-    let refused = game()
-        .edit("command", "join", |command| {
-            command["inputs"] =
-                json!([{ "name": "player", "takes": "player_in_server", "optional": true }]);
-        })
-        .try_load()
-        .err()
-        .expect("refused");
-    let rules: Vec<(&str, &str)> = refused
-        .errors
-        .iter()
-        .map(|error| (error.file.as_str(), error.problem.rule))
-        .collect();
-    assert_eq!(
-        rules,
-        [(path("command", "join").as_str(), "missing value")],
-        "{refused}"
-    );
-}
-
-#[test]
-fn a_global_player_is_handed_only_to_what_reaches_a_player_anywhere() {
-    let refused = game()
-        .edit("command", "join", |command| {
-            command["script"] = chain(
-                json!({ "when_sent": {} }),
-                json!([{ "reset_skills": { "who": told("player") } }]),
-            );
-        })
-        .try_load()
-        .err()
-        .expect("refused");
-    let rules: Vec<(&str, &str)> = refused
-        .errors
-        .iter()
-        .map(|error| (error.file.as_str(), error.problem.rule))
-        .collect();
-    assert_eq!(
-        rules,
-        [(path("command", "join").as_str(), "wrong type")],
-        "{refused}"
-    );
-}
-
 /// One no command can name would be out of reach of whoever keeps order.
 #[test]
 fn whoever_brings_a_character_of_their_own_making_can_be_named_in_a_command() {
@@ -347,7 +301,7 @@ fn a_command_based_on_one_for_a_role_opens_to_nobody_its_own_file_does_not_name(
         (json!({ "roles": [] }), "no role"),
         (json!({ "roles": null }), "taken off"),
     ] {
-        let report = kept(own).try_load().err().expect("refused");
+        let report = kept(own).refused();
         let rules: Vec<_> = report
             .errors
             .iter()
@@ -426,25 +380,37 @@ fn a_command_is_for_the_roles_it_names_which_an_account_holds_by_what_its_token_
 }
 
 #[test]
-fn a_command_for_a_role_the_game_lacks_is_refused() {
-    let refused = game()
-        .edit("command", "warp", |warp| {
-            warp["roles"] = json!(["keper"]);
-        })
-        .edit_settings(|settings| {
-            settings["roles"] = json!([
-                { "word": "keeper", "name": "Keeper", "claim": "/realm/roles", "value": "keeper" },
-            ]);
-        })
-        .try_load()
-        .err()
-        .expect("refused");
-    let told: Vec<_> = refused
-        .errors
-        .iter()
-        .map(|error| (error.file.as_str(), error.problem.rule))
-        .collect();
-    assert_eq!(told, [("warp.command.json", "unknown role")], "{refused}");
+fn a_command_that_cannot_be_done_as_it_says_is_refused() {
+    let inputs = json!([{ "name": "player", "takes": "player_in_server", "optional": true }]);
+    let resets = chain(
+        json!({ "when_sent": {} }),
+        json!([{ "reset_skills": { "who": told("player") } }]),
+    );
+    for (case, field, value, rule) in [
+        (
+            "an optional input read as if it were always given",
+            "inputs",
+            inputs,
+            "missing value",
+        ),
+        (
+            "a player of another area handed to what reaches only one here",
+            "script",
+            resets,
+            "wrong type",
+        ),
+        (
+            "a role the game lacks",
+            "roles",
+            json!(["keper"]),
+            "unknown role",
+        ),
+    ] {
+        let game = game().edit("command", "join", |join| join[field] = value);
+        let refused = game.refused();
+        assert_eq!(testkit::rules(&refused), [rule], "{case}: {refused}");
+        assert_eq!(refused.errors[0].file, path("command", "join"), "{case}");
+    }
 }
 
 /// What a player types for a command's text is said as it was typed: a tag in it styles nothing

@@ -14,6 +14,7 @@ mod held;
 mod interface;
 mod notices;
 mod players;
+mod refusals;
 mod script;
 mod sim;
 mod talk;
@@ -31,12 +32,13 @@ pub use crowd::{crowd, wide_crowd};
 pub use defaults::{look, speech, typing};
 pub use game::{
     APEX, CLIP, Declared, GEAR, Game, HEIGHTS, Map, POND, ROCK, RUN_PACE, STEP, TURF, WALK_PACE,
-    body_clips, box_border, box_footprint, character_stats, letters, path, piece_file,
+    area_id, body_clips, box_border, box_footprint, character_stats, letters, path, piece_file,
     round_footprint, stats, still_liquid, strewn_over,
 };
 pub use held::{all_standing, held_otherwise, named_in_vain};
 pub use interface::{CHARACTER_SELECT_AREA, mark};
 pub use players::{confer, saved, saved_as};
+pub use refusals::{rules, rules_in};
 pub use script::{chain, dialogue, hunting, leads, said, script, told};
 pub use sim::{Sim, drawn_seed, sent};
 pub use village::{BARREL, GRAVEL, YARD, one_of_each, village, yard};

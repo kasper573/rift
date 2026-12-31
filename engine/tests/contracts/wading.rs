@@ -1,7 +1,7 @@
 use engine::core::ground::{GroundSize, LiquidSurface};
 use engine::core::math::Rng;
 use engine::core::units::Meters;
-use engine::systems::area::{self, AreaDef, PropPlacement, PropSource, StrewnProp};
+use engine::systems::area::{self, PropPlacement, PropSource, StrewnProp};
 use serde_json::json;
 use testkit::{Game, HEIGHTS, Map, path, round_footprint};
 
@@ -74,9 +74,7 @@ fn only_plants_that_wade_grow_in_liquid_in_clumps_that_thin_as_it_deepens() {
         .liquid("shore", &liquid)
         .hero("shore", 1.0, 1.0)
         .load();
-    let id = content
-        .by_path::<AreaDef>(&path("area", "shore"))
-        .expect("the shore loads");
+    let id = testkit::area_id(&content, "shore");
     let shore = area::load(&content, id);
     let scatters: Vec<_> = (shore.parts.every::<PropSource>().into_iter())
         .filter(|(_, source)| source.strewn().is_some())

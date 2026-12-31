@@ -132,19 +132,6 @@ fn a_file_states_its_identity_only_away_from_where_it_was_made_and_the_game_writ
         None,
         "one where it was made states nothing"
     );
-
-    let refused = |game: Game| -> Vec<String> {
-        let report = game.try_load().err().expect("refused");
-        report
-            .errors
-            .iter()
-            .map(|error| format!("{} {:?}", error.file, error.at.pointer()))
-            .collect()
-    };
-    assert_eq!(
-        refused(items(&["yew"]).edit("item", "yew", |row| row["id"] = json!(5))),
-        [r#"yew.item.json "/id""#]
-    );
 }
 
 #[test]

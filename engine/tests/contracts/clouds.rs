@@ -1,12 +1,7 @@
-use std::time::{Duration, Instant};
-
-use bevy::app::PluginsState;
 use bevy::asset::RenderAssetUsages;
 use bevy::math::DVec2;
 use bevy::prelude::*;
-use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat, TextureUsages};
-use bevy::window::ExitCondition;
 use engine::core::ground::{GroundSize, WarmthMap};
 use engine::core::math::Pos;
 use engine::core::render::world::cloud_shadows::CloudShadowsPlugin;
@@ -17,9 +12,9 @@ use engine::core::render::world::lights::sun_transform;
 use engine::core::time::{TimeCourse, UnixMillis};
 use engine::core::units::{Celsius, Degrees, MeterSize, Meters, Seconds};
 use engine::systems::area::weather::Courses;
-use engine::systems::area::{self, AreaDef, WARMTH};
+use engine::systems::area::{self, WARMTH};
 use serde_json::json;
-use testkit::{Game, Map, path};
+use testkit::{Game, Map};
 
 use crate::gpu::{self, Gpu};
 
@@ -331,12 +326,7 @@ fn a_stretch_of_ground_lies_in_the_shadows_of_its_own_regions_clouds_wherever_th
             }),
         )
         .load();
-    let marches = area::load(
-        &content,
-        content
-            .by_path::<AreaDef>(&path("area", "marches"))
-            .expect("the marches"),
-    );
+    let marches = area::load(&content, testkit::area_id(&content, "marches"));
     let bounds = marches.size.bounds();
     let across = bounds.width();
     let (west, east) = (
@@ -418,27 +408,9 @@ struct Sky(App);
 impl Sky {
     fn drawn_by(gpu: &Gpu) -> Sky {
         let mut app = App::new();
-        app.add_plugins(
-            DefaultPlugins
-                .set(WindowPlugin {
-                    primary_window: None,
-                    exit_condition: ExitCondition::DontExit,
-                    ..default()
-                })
-                .disable::<bevy::winit::WinitPlugin>()
-                .disable::<bevy::log::LogPlugin>()
-                .set(gpu.renderer()),
-        )
-        .add_plugins(CloudShadowsPlugin)
-        .init_resource::<Read>()
-        .add_observer(|read: On<ReadbackComplete>, mut taken: ResMut<Read>| {
-            taken.0.push((read.entity, read.data.clone()));
-        });
-        while app.plugins_state() != PluginsState::Ready {
-            bevy::tasks::tick_global_task_pools_on_main_thread();
-        }
-        app.finish();
-        app.cleanup();
+        app.add_plugins(gpu.plugins())
+            .add_plugins(CloudShadowsPlugin);
+        crate::gpu::make_ready(&mut app);
         let sheet = Sky::unlaid(app.world_mut());
         app.insert_resource(sheet);
         Sky(app)
@@ -473,18 +445,7 @@ impl Sky {
     /// The shadows as the next frame shows them.
     fn shadows(&mut self) -> Image {
         let image = self.sheet().over_sun().image;
-        let world = self.0.world_mut();
-        let asked = world.spawn(Readback::texture(image)).id();
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let texels = loop {
-            assert!(Instant::now() < deadline, "the shadows are read back");
-            self.0.update();
-            let read = std::mem::take(&mut self.0.world_mut().resource_mut::<Read>().0);
-            if let Some((_, texels)) = read.into_iter().find(|(entity, _)| *entity == asked) {
-                break texels;
-            }
-        };
-        self.0.world_mut().despawn(asked);
+        let texels = crate::gpu::read_back(&mut self.0, image);
         let side = texels.len().isqrt() as u32;
         Image::new(
             Extent3d {
@@ -499,10 +460,6 @@ impl Sky {
         )
     }
 }
-
-/// What the GPU's pictures read back as, by the readback that asked for each.
-#[derive(Resource, Default)]
-struct Read(Vec<(Entity, Vec<u8>)>);
 
 /// The most steps of their format that a texel of `shown` is from the same one of `other`.
 fn steps_apart(shown: Image, other: Image) -> Option<u8> {

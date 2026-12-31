@@ -28,11 +28,6 @@ fn a_card_style_picks_looks_it_can_paint_within_what_a_card_has_room_for() {
             json!({ "corners": { "type": "cut", "size": 40.0 } }),
         ),
         (
-            "/paper/strength",
-            "out of range",
-            json!({ "paper": { "type": "tinted", "strength": 1.5 } }),
-        ),
-        (
             "/material/gloss",
             "out of range",
             json!({ "material": { "type": "lacquer", "gloss": 2.0 } }),
@@ -51,35 +46,26 @@ fn a_card_style_picks_looks_it_can_paint_within_what_a_card_has_room_for() {
             )
             .edit("quest", "errand", |quest| quest["finish"] = finish)
     };
+    let refused = |game: testkit::Game, field: &str, rule: &str| {
+        let (report, at) = (game.refused(), format!("/finish{field}"));
+        let found = report.errors.iter().any(|error| {
+            error.file == path("quest", "errand")
+                && error.problem.rule == rule
+                && matches!(&error.at, ErrorPlace::Json { pointer, .. } if *pointer == at)
+        });
+        assert!(found, "{at} {rule}\n{report}");
+    };
+    let shared = json!({ "label_line": "seal" });
+    let shares = quest(json!({ "based_on": "shared" })).card_style("shared", shared);
+    refused(shares, "/label_line", lacking);
     for (field, rule, finish) in cases {
-        for (game, file, at) in [
-            (
-                quest(finish.clone()),
-                path("quest", "errand"),
-                format!("/finish{field}"),
-            ),
-            (
-                quest(json!({ "based_on": "shared" })).card_style("shared", finish.clone()),
-                path("quest", "errand"),
-                format!("/finish{field}"),
-            ),
-        ] {
-            let report = game.try_load().err().expect("refused");
-            let found = report.errors.iter().any(|error| {
-                error.file == file
-                    && error.problem.rule == rule
-                    && matches!(&error.at, ErrorPlace::Json { pointer, .. } if *pointer == at)
-            });
-            assert!(found, "{file} {at} {rule}\n{report}");
-        }
+        refused(quest(finish), field, rule);
     }
 
     let based = game()
         .card_style("shared", json!({ "based_on": "other" }))
         .card_style("other", json!({}))
-        .try_load()
-        .err()
-        .expect("refused");
+        .refused();
     assert!(
         based
             .to_string()

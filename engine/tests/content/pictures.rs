@@ -30,9 +30,7 @@ fn an_item_names_its_three_pictures_each_as_what_draws_it_takes_them() {
             .asset("icons/cap.png", png(ICON_SIZE.0, ICON_SIZE.1))
             .item("cap", json!({ "category": "material" }))
             .item("hat", fields)
-            .try_load()
-            .err()
-            .expect("refused");
+            .refused();
         let at_the_item: Vec<(&str, &str)> = report
             .errors
             .iter()

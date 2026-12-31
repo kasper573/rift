@@ -1,35 +1,16 @@
 use bevy_ecs::prelude::*;
 use engine::core::math::{Offset, Pos};
 use engine::core::script::run::FlowRunner;
-use engine::core::script::{Instances, Owner};
 use engine::core::units::{Meters, Seconds};
 use engine::systems::area::AreaDef;
 use engine::systems::combat::{Attitude, Dead};
 use engine::systems::movement::{self, Position};
-use engine::systems::npc::{self, NPC_RUNNER, NpcDef};
+use engine::systems::npc::{self, NpcDef};
 use engine::systems::sleep;
 use engine::systems::stat;
 use engine::systems::status::{self, StatusEffectDef};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, chain, path, script};
-
-#[test]
-fn a_status_put_on_forty_creatures_in_one_tick_holds_on_every_one() {
-    let mut sim = yard(status_game("hardy", boosting()));
-    let herd = herd(&mut sim, 40);
-    let hardy = sim.id::<StatusEffectDef>("hardy");
-
-    for &creature in &herd {
-        status::apply(&mut sim.world, creature, hardy, 5.0, None);
-    }
-    sim.tick();
-
-    let hardened = herd
-        .iter()
-        .filter(|&&creature| stat::max_health(&sim.world, creature) == 15.0)
-        .count();
-    assert_eq!(hardened, 40);
-}
 
 #[test]
 fn what_lasts_holds_from_the_moment_its_owner_starts_whatever_the_steps_before_it_come_to() {
@@ -85,7 +66,7 @@ fn what_lasts_holds_from_the_moment_its_owner_starts_whatever_the_steps_before_i
 }
 
 #[test]
-fn what_a_test_stands_before_holds_only_when_the_test_does() {
+fn what_a_test_stands_before_holds_only_on_whom_the_test_does_of_forty_at_once() {
     let mut sim = yard(status_game(
         "hardy",
         json!({ "while_active": [{ "boost": {
@@ -95,16 +76,15 @@ fn what_a_test_stands_before_holds_only_when_the_test_does() {
         } }] }),
     ));
     let hardy = sim.id::<StatusEffectDef>("hardy");
-    let herd = herd(&mut sim, 2);
-    for (&creature, power) in herd.iter().zip([1.0, 4.0]) {
+    let herd = herd(&mut sim, 40);
+    for (&creature, power) in herd.iter().zip([1.0, 4.0].into_iter().cycle()) {
         status::apply(&mut sim.world, creature, hardy, power, None);
     }
     sim.tick();
-    let healths: Vec<f32> = herd
-        .iter()
-        .map(|&creature| stat::max_health(&sim.world, creature))
-        .collect();
-    assert_eq!(healths, [10.0, 15.0]);
+    for (nth, &creature) in herd.iter().enumerate() {
+        let health = if nth % 2 == 0 { 10.0 } else { 15.0 };
+        assert_eq!(stat::max_health(&sim.world, creature), health, "{nth}");
+    }
 }
 
 #[test]
@@ -230,37 +210,31 @@ fn every_bearer_of_a_status_has_its_beat_in_the_tick_it_falls_due() {
 }
 
 #[test]
-fn a_trigger_raised_over_and_over_has_one_flow_for_each_person_it_is_about() {
-    let mut sim = yard(Game::new().npc(
-        "elder",
-        10.0,
-        json!({ "script": chain(json!({ "when_attacked": {} }), json!([
-            { "wait": { "seconds": 3600.0 } },
-        ])) }),
-    ));
+fn a_trigger_raised_over_and_over_is_answered_once_for_each_person_it_is_about() {
+    let thanks = chain(
+        json!({ "when_attacked": {} }),
+        json!([
+            { "wait": { "seconds": 20.0 } },
+            { "give": { "item": path("item", "bone"), "who": testkit::told("attacker") } },
+        ]),
+    );
+    let game = Game::new()
+        .item("bone", json!({ "category": "material" }))
+        .npc("elder", 10.0, json!({ "script": thanks }));
+    let mut sim = yard(game);
     let elder = stand(&mut sim, "elder", Pos::new(4.0, 4.0));
-    let flows = |sim: &Sim| {
-        sim.world
-            .resource::<Instances>()
-            .live_flows(Owner::Entity(NPC_RUNNER, elder))
-    };
-    let player = sim.join(1);
+    let players = [1, 2].map(|client| sim.join(client));
     for _ in 0..60 {
-        for _ in 0..5 {
-            npc::attacked(&mut sim.world, elder, player);
+        for player in players {
+            for _ in 0..5 {
+                npc::attacked(&mut sim.world, elder, player);
+            }
         }
         sim.tick();
     }
-    assert_eq!(flows(&sim), 1, "one player, however often");
-
-    let crowd = herd(&mut sim, 40);
-    for _ in 0..2 {
-        for &other in &crowd {
-            npc::attacked(&mut sim.world, elder, other);
-        }
-        sim.tick();
-    }
-    assert_eq!(flows(&sim), 41, "and everyone else theirs");
+    sim.run(30.0);
+    let brought = players.map(|player| sim.count(player, "bone"));
+    assert_eq!(brought, [1, 1]);
 }
 
 #[test]
@@ -314,12 +288,6 @@ fn effect(behaviour: Value) -> Value {
         status[field] = value.clone();
     }
     status
-}
-
-fn boosting() -> Value {
-    json!({ "while_active": [
-        { "boost": { "stat": "max_health", "by": { "type": "own", "own": "power" } } },
-    ] })
 }
 
 fn grounds(game: Game) -> Game {

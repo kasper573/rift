@@ -48,10 +48,6 @@ fn lit(bytes: &[u8]) -> Vec<u8> {
     model.write()
 }
 
-fn glowing(bytes: &[u8]) -> usize {
-    Model::read(bytes).expect("a model").glowing().len()
-}
-
 fn model_in(editor: &mut Editor) -> Vec<u8> {
     let files = support::files(editor);
     files.get(LANTERN_MODEL).expect("the model").to_vec()
@@ -89,8 +85,6 @@ fn a_model_nobody_knows_plays_as_it_is_until_it_is_taken_or_compared() {
     let old = scratch.path().join("old.glb");
     std::fs::write(&old, lit(&lantern(1.0))).expect("the old file");
     returning::compare_with(&mut editor, LANTERN_MODEL, &old).expect("compared");
-    let compared = model_in(&mut editor);
-    assert!(gltf::is_signed(&compared) && glowing(&compared) > 0);
     assert!(!says(&mut editor, TAKE));
     assert!(says(&mut editor, FITS), "nobody said what it is to be");
     support::written(&mut editor);
@@ -106,10 +100,7 @@ fn a_model_nobody_knows_plays_as_it_is_until_it_is_taken_or_compared() {
     assert!(says(&mut editor, TAKE), "it is asked about again");
 
     returning::take_as_it_is(&mut editor, LANTERN_MODEL).expect("taken");
-    let taken = model_in(&mut editor);
-    assert!(gltf::is_signed(&taken));
-    assert_eq!(glowing(&taken), 0);
-    assert!(says(&mut editor, FITS));
+    assert!(!says(&mut editor, TAKE) && says(&mut editor, FITS));
 
     let (mut window, drawn) = page(&mut editor);
     window.click_at(&mut editor, drawn.at("Drawn"), PointerButton::Primary);

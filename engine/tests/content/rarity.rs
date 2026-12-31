@@ -25,9 +25,7 @@ fn a_rarity_holds_an_icon_the_size_it_is_drawn_and_marks_the_minimap_with_it() {
             .asset("rarities/large.png", png(width * 2, height * 2))
             .resource("ore", 5)
             .rarity("fine", fields)
-            .try_load()
-            .err()
-            .expect("refused");
+            .refused();
         let place = format!("/rarities/1/{field}");
         let found = report.errors.iter().any(|error| {
             error.file == RULES_FILE

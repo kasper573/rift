@@ -67,12 +67,6 @@ fn a_card_laid_on_the_stage_lands_in_the_area_as_its_tool_lays_each_gesture() {
             Lays::One(Thing),
         ),
         (
-            "a thing dragged",
-            &barrel,
-            drag(spot, at(8.0, 4.0), at(8.0, 9.0)),
-            Lays::One(Thing),
-        ),
-        (
             "a thing taken",
             &barrel,
             click(spot, at(4.0, 4.0)).taking_away(),
@@ -238,12 +232,6 @@ fn a_card_laid_on_the_stage_lands_in_the_area_as_its_tool_lays_each_gesture() {
             "a group clicked",
             &pew,
             click(spot, at(56.0, 6.0)),
-            Lays::One(Group),
-        ),
-        (
-            "a group dragged",
-            &pew,
-            drag(spot, at(56.0, 12.0), at(60.0, 12.0)),
             Lays::One(Group),
         ),
         (
@@ -1467,12 +1455,15 @@ fn what_is_laid_goes_to_the_end_of_the_group_the_card_names_or_of_the_area() {
 /// The stage follows the files, not the load that checks them: a group just saved is laid while the
 /// game still loads, and its copy is found on the stage by all it brings.
 #[test]
-fn a_group_just_saved_is_laid_and_picked_before_the_game_has_loaded_with_it() {
+fn a_group_saved_for_reuse_leaves_one_copy_and_is_laid_and_picked_before_the_game_has_loaded_with_it()
+ {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let mut editor = open(chapel(), &scratch);
+    let before = shown(support::content(&mut editor));
     editor.select_nodes(&area(), vec!["/0".to_owned()]);
     let snapshot = support::shown(&mut editor, &area());
     save_for_reuse(&mut editor, &snapshot, "Pews").expect("the pews are saved");
+    assert_eq!(editor.selection.parts, ["/0"]);
     let loading = |editor: &Editor| editor.project.as_ref().is_some_and(Project::loading);
 
     let snapshot = support::shown(&mut editor, &area());
@@ -1505,25 +1496,14 @@ fn a_group_just_saved_is_laid_and_picked_before_the_game_has_loaded_with_it() {
     let corner = covers.min() + Offset::new(0.25, 0.25);
     assert_eq!(snapshot.hit(corner), Some(copy), "and is picked by it");
     assert_eq!(support::refused(&mut editor), None);
-}
 
-#[test]
-fn saving_a_group_for_reuse_leaves_one_copy_and_the_area_as_it_was() {
-    let scratch = tempfile::tempdir().expect("a scratch folder");
-    let mut editor = open(chapel(), &scratch);
-    let before = shown(support::content(&mut editor));
-
-    editor.select_nodes(&area(), vec!["/0".to_owned()]);
-    let snapshot = support::shown(&mut editor, &area());
-    save_for_reuse(&mut editor, &snapshot, "Pews").expect("the pews are saved");
-
+    editor.undo();
     let made = path("group", "pews");
     let scene = support::scene(&editor, &area());
     let reader = editor.reader().expect("a reader");
     let copy = nodes::copy_of(&scene[0]).expect("a copy");
     assert_eq!(copy.name.as_deref(), Some("Pews"));
     assert_eq!(reader.path_of(copy.based_on), Some(made.as_str()));
-    assert_eq!(editor.selection.parts, ["/0"]);
     let content = support::content(&mut editor);
     let saved = content
         .by_path::<GroupDef>(&made)

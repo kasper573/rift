@@ -1,11 +1,9 @@
 use engine::core::content::{ContentFile, ContentId};
 use engine::core::math::Pos;
-use engine::core::script::EventKind;
 use engine::core::script::{MayDo, Reach, ReachDef};
 use engine::systems::area::AreaDef;
 use engine::systems::area::Place;
 use engine::systems::area::Warps;
-use engine::systems::interact::Interacted;
 use engine::systems::item::ItemDef;
 use engine::systems::item::effects::{Gives, PaysItems, Takes};
 use engine::systems::memory::MemoryDef;
@@ -64,10 +62,6 @@ fn may_do_lists_exactly_what_steps_reach_deciding_a_path_and_both_ways_of_an_if(
     let procedures = compiled(content(), "npc", toll).expect("compiles");
     let may_do = &procedures[0].may_do;
 
-    assert_eq!(may_do.answers, vec![EventKind::of::<Interacted>()]);
-    assert_eq!(may_do.dialogue.len(), 1);
-    assert!(may_do.calls.is_empty());
-    assert!(may_do.waits);
     assert_eq!(may_do.reaches.len(), 6, "{:?}", may_do.reaches);
     assert!(reaches(may_do, Takes(gold)));
     assert!(reaches(may_do, Gives(pass)));

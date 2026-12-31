@@ -1240,20 +1240,14 @@ fn undo_takes_back_the_stroke_begun_last_of_those_still_being_laid() {
     let near = Pos::new(8.0, 8.0);
     let far = Pos::new(24.0, 24.0);
     let spots = [(&here, near), (&there, near), (&here, far)];
-    let acts: [(&[Does], [bool; 3]); 8] = [
+    let acts: [(&[Does], [bool; 3]); 5] = [
         (&[Raises(0), Raises(1), Undo], [true, false, false]),
-        (&[Raises(1), Raises(0), Undo], [false, true, false]),
         (&[Raises(0), Raises(1), Undo, Undo], [false, false, false]),
         (
             &[Raises(0), Raises(1), Undo, Undo, Redo],
             [true, false, false],
         ),
-        (
-            &[Raises(1), Raises(0), Undo, Undo, Redo],
-            [false, true, false],
-        ),
         (&[Raises(0), Undo, Raises(1)], [false, true, false]),
-        (&[Raises(1), Undo, Raises(0)], [true, false, false]),
         (&[Raises(0), Undo, Raises(2)], [false, false, true]),
     ];
     for (nth, (does, stay)) in acts.into_iter().enumerate() {

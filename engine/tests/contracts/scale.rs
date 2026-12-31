@@ -58,9 +58,7 @@ fn ground_read_the_same_way_costs_the_same_however_large_its_area_and_far_out_th
             .ground("field", &laid)
             .hero("field", 1.0, 1.0)
             .load_to_play();
-        let field = content
-            .by_path::<area::AreaDef>(&path("area", "field"))
-            .expect("the area loads");
+        let field = testkit::area_id(&content, "field");
         let heights = &area::load(&content, field).heights;
         let corner = f64::from(far);
         heights.whole(testkit::off()).block_at(
@@ -134,9 +132,7 @@ fn a_wide_node_of_props_costs_the_same_however_large_its_area_and_far_out_the_no
             })
             .hero("forest", 1.0, 1.0)
             .load_to_play();
-        let id = content
-            .by_path::<area::AreaDef>(&path("area", "forest"))
-            .expect("the forest loads");
+        let id = testkit::area_id(&content, "forest");
         let forest = area::load(&content, id);
         let ground = forest.size.bounds();
         let pine = content
@@ -210,9 +206,7 @@ fn walks_asked_the_same_way_cost_the_same_however_large_their_area_and_far_out_t
             .area_of_size("field", size, &Map::open(4, 4), json!(rocks))
             .hero("field", 1.0, 1.0)
             .load_to_play();
-        let field = content
-            .by_path::<area::AreaDef>(&path("area", "field"))
-            .expect("the area loads");
+        let field = testkit::area_id(&content, "field");
         let field = area::load(&content, field);
         let walk = field.whole(testkit::off()).walk();
         let (from, to) = (
@@ -423,9 +417,7 @@ fn players_each_alone_hold_their_number_of_shares_of_ground_however_large_the_ar
         }
         sim.tick();
         sim.tick_until(|world| held_ground::settled(world));
-        let field = content
-            .by_path::<area::AreaDef>(&path("area", "field"))
-            .expect("the area loads");
+        let field = testkit::area_id(&content, "field");
         let walks = area::load(&content, field).walks_held();
         (
             sim.world.resource::<HeldGround>().held(),

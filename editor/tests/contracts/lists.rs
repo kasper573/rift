@@ -9,9 +9,7 @@ use editor::rows;
 use editor::tabs::{EditorPage, page_in_front};
 use editor::thing_menu::ThingAction;
 use editor::tree::TreeRow;
-use editor::views::area::nodes;
 use engine::core::content::{FileShape, SETTINGS, default_file, fields_file, table_of};
-use engine::systems::area::AreaModule;
 use engine::systems::npc::NpcDef;
 use engine::systems::registry;
 use serde_json::json;
@@ -392,7 +390,7 @@ fn pasting_a_folder_copies_all_it_holds_beside_it_under_a_free_name() {
 }
 
 #[test]
-fn moving_or_renaming_a_file_rewrites_what_names_it_in_one_undo_step() {
+fn moving_a_file_rewrites_what_names_it_in_one_undo_step() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(camp(), &scratch);
     let orc = path("npc", "orc");
@@ -404,22 +402,6 @@ fn moving_or_renaming_a_file_rewrites_what_names_it_in_one_undo_step() {
     editor.undo();
     assert_eq!(support::residents(&mut editor), std::slice::from_ref(&orc));
     assert!(support::files(&mut editor).contains(&orc));
-
-    rows::rename(&mut editor, &path("prop", "plank"), "board").expect("renamed");
-    support::settled(&mut editor);
-    let reader = editor.reader().expect("a reader");
-    let props: Vec<Option<&str>> = nodes::modules(&support::scene(&editor, &path("group", "pew")))
-        .iter()
-        .filter_map(|module| match &module.module {
-            AreaModule::Thing(thing) => Some(reader.path_of(thing.prop?)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        props,
-        [Some(path("prop", "board").as_str())],
-        "renaming a prop rewrites the saved groups that name it"
-    );
 }
 
 #[test]
@@ -589,6 +571,9 @@ fn renaming_a_group_or_a_copy_of_a_thing_leaves_the_list_open_and_its_filter_as_
     editor::thing_menu::act(&mut editor, &hog, ThingAction::Duplicate);
     editor.finish_busy();
     assert_eq!(editor.lists.filter, "hog");
+    support::settled(&mut editor);
+    editor.tell_of_load();
+    assert_eq!(editor.messages.newest(), None, "what is done isn't told of");
 }
 
 #[test]

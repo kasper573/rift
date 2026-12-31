@@ -143,9 +143,9 @@ fn copied_rows_are_laid_in_the_order_the_scene_lists_them_each_under_a_name_free
 fn ctrl_g_groups_the_selection_once_wherever_the_pointer_is() {
     let ctrl = egui::Modifiers::CTRL | egui::Modifiers::COMMAND;
     let (over_the_list, over_the_stage) = (egui::pos2(150.0, 400.0), egui::pos2(800.0, 300.0));
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = editor_with_a_door(&scratch);
     for pointer in [over_the_list, over_the_stage] {
-        let scratch = tempfile::tempdir().expect("a scratch folder");
-        let mut editor = editor_with_a_door(&scratch);
         let mut frames = Frames::new(egui::vec2(1600.0, 900.0));
         let mut frame = |events: Vec<egui::Event>| {
             support::area_frames(&mut frames, &mut editor, &area(), events)
@@ -169,6 +169,7 @@ fn ctrl_g_groups_the_selection_once_wherever_the_pointer_is() {
         );
         let held = support::names(scene[0].children());
         assert_eq!(held, ["barn-doors"], "with the pointer at {pointer:?}");
+        editor.undo();
     }
 }
 

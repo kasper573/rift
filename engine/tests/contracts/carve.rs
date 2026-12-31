@@ -8,7 +8,7 @@ use engine::core::ground::{GroundSize, LiquidSurface};
 use engine::core::math::Pos;
 use engine::core::render::world::gpu::arena::ModelVertex;
 use engine::core::units::Meters;
-use engine::systems::area::{self, AreaDef};
+use engine::systems::area::{self};
 use engine::systems::registry;
 use serde_json::{Value, json};
 use testkit::{Game, HEIGHTS, Map, box_footprint, box_glb, held_otherwise, path};
@@ -100,9 +100,7 @@ fn an_opening_cut_through_a_wall_leaves_nothing_where_it_runs_and_a_closed_wall_
 fn a_gate_standing_in_a_wall_opens_the_way_through_it_and_the_wall_beside_it_stays_shut() {
     let walks = |gate: Option<Pos<Meters>>, at: Pos<Meters>| {
         let content = walled(gate).load();
-        let id = content
-            .by_path::<AreaDef>(&path("area", "yard"))
-            .expect("the yard");
+        let id = testkit::area_id(&content, "yard");
         area::load(&content, id)
             .whole(testkit::off())
             .walk()

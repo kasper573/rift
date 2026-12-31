@@ -406,12 +406,8 @@ fn a_look_based_on_a_shared_one_is_that_look_but_for_what_it_says_itself() {
     }
 
     let refused = |game: Game, rule: &str| {
-        let report = game.try_load().err().expect("refused");
-        let rules: Vec<&str> = report
-            .errors
-            .iter()
-            .map(|error| error.problem.rule)
-            .collect();
+        let report = game.refused();
+        let rules: Vec<&str> = testkit::rules(&report);
         assert!(rules.contains(&rule), "{rule}: {report}");
     };
     refused(

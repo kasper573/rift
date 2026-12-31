@@ -215,9 +215,7 @@ fn a_vfx_layer_fits_the_site_it_is_played_on_and_draws_only_with_a_shader_of_its
             "healed",
             json!({ "lasts": 0.5, "layers": [drawn(sphere(), Some("area"))] }),
         )
-        .try_load()
-        .err()
-        .expect("a slot's fitted shape is refused");
+        .refused();
     assert!(
         slot.errors.iter().any(|error| {
             error.problem.rule == "layer off its site"

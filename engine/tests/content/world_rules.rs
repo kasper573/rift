@@ -90,7 +90,7 @@ fn tiles_of_ground_that_do_not_meet_are_told() {
             .expect("a tile")
             .to_vec(),
     );
-    let report = torn.try_load().err().expect("refused");
+    let report = torn.refused();
     assert!(
         report.errors.iter().any(|error| error
             .problem

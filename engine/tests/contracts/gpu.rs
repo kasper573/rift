@@ -1,9 +1,13 @@
-use std::sync::{Condvar, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
-use bevy::prelude::default;
+use bevy::app::{PluginGroupBuilder, PluginsState};
+use bevy::prelude::*;
 use bevy::render::RenderPlugin;
+use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::renderer::{RenderDevice, RenderQueue, initialize_renderer};
 use bevy::render::settings::{Backends, RenderCreation, RenderResources, WgpuSettings};
+use bevy::window::ExitCondition;
 
 /// A device of the run's own, to one contract at a time and held for the whole contract: two
 /// apps drawing on one device side by side stall each other's frames for good, so contracts on
@@ -54,12 +58,20 @@ pub struct Gpu {
 }
 
 impl Gpu {
-    /// The renderer an app of the contract draws with.
-    pub fn renderer(&self) -> RenderPlugin {
-        RenderPlugin {
-            render_creation: RenderCreation::Manual(Box::new(self.resources())),
-            ..default()
-        }
+    /// What an app of the contract draws with, off screen.
+    pub fn plugins(&self) -> PluginGroupBuilder {
+        DefaultPlugins
+            .set(WindowPlugin {
+                primary_window: None,
+                exit_condition: ExitCondition::DontExit,
+                ..default()
+            })
+            .disable::<bevy::winit::WinitPlugin>()
+            .disable::<bevy::log::LogPlugin>()
+            .set(RenderPlugin {
+                render_creation: RenderCreation::Manual(Box::new(self.resources())),
+                ..default()
+            })
     }
 
     /// The device, for a contract driving the GPU without an app.
@@ -80,6 +92,38 @@ impl Drop for Gpu {
             .unwrap_or_else(PoisonError::into_inner)
             .push(self.device);
         POOL.returned.notify_all();
+    }
+}
+
+/// Has an app whose plugins are all added ready for its first frame.
+pub fn make_ready(app: &mut App) {
+    while app.plugins_state() != PluginsState::Ready {
+        bevy::tasks::tick_global_task_pools_on_main_thread();
+    }
+    app.finish();
+    app.cleanup();
+}
+
+/// The bytes of `image` as the app shows it next.
+pub fn read_back(app: &mut App, image: Handle<Image>) -> Vec<u8> {
+    let read: Arc<Mutex<Option<Vec<u8>>>> = Arc::default();
+    let taken = read.clone();
+    let asked = app
+        .world_mut()
+        .spawn(Readback::texture(image))
+        .observe(move |read: On<ReadbackComplete>| {
+            *taken.lock().unwrap_or_else(PoisonError::into_inner) = Some(read.data.clone());
+        })
+        .id();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    loop {
+        app.update();
+        let bytes = read.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(bytes) = bytes {
+            app.world_mut().despawn(asked);
+            return bytes;
+        }
+        assert!(Instant::now() < deadline, "the picture is read back");
     }
 }
 

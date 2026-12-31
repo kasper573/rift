@@ -5,7 +5,6 @@ use bevy::ecs::message::Messages;
 use bevy_replication::{ClientMessageRefusal, replicated_components};
 use engine::core::content::{ContentScope, with_content};
 use engine::core::time::{TimeCourse, UnixMillis, UtcHour, WallClock};
-use engine::systems::area::AreaDef;
 use engine::systems::item::{ItemDef, ItemStack};
 use engine::systems::player::headless::write_request;
 use engine::systems::player::session::ClientSessionPlugin;
@@ -70,9 +69,7 @@ fn a_client_knows_every_component_a_server_world_replicates() {
         .hero("yard", 1.0, 1.0)
         .engine_rows()
         .load();
-    let yard = content
-        .by_path::<AreaDef>(&path("area", "yard"))
-        .expect("the game has a yard");
+    let yard = testkit::area_id(&content, "yard");
     let clock = WallClock {
         now: UnixMillis(0),
         reset: UtcHour::MIDNIGHT,

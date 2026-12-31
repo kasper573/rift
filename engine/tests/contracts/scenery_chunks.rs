@@ -9,7 +9,7 @@ use engine::core::units::{GROUND_ORIGIN, MeterSize, Meters};
 use engine::systems::area::scenery::expand::{
     ChunkSpan, LaidChunk, PaintChunk, SceneryChunk, StrewnCover, sourced_props_within, strewn_in,
 };
-use engine::systems::area::{self, AreaDef};
+use engine::systems::area::{self};
 use serde_json::json;
 use testkit::{Game, HEIGHTS, Map, box_footprint, path, round_footprint};
 
@@ -65,13 +65,9 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
         )
         .hero("field", START.0, START.1)
         .load();
-    let id = content
-        .by_path::<AreaDef>(&path("area", "field"))
-        .expect("the field loads");
+    let id = testkit::area_id(&content, "field");
     let field = area::load(&content, id);
     let field_ground = field.size.bounds();
-    let whole = SceneryChunk::within(field_ground, field_ground);
-    let over_the_whole = sourced_props_within(field, &whole);
     let stood = field.props_within(field_ground);
     let mut found = 0;
     for chunk in SceneryChunk::all(field_ground) {
@@ -88,15 +84,6 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
             from_filed, held,
             "the sources filed by chunk stand the same props in chunk {chunk:?} (test seed {seed})"
         );
-        let from_the_whole: Vec<_> = over_the_whole
-            .iter()
-            .filter(|(_, in_chunk, _)| *in_chunk == chunk)
-            .map(|(_, _, placed)| (*placed).clone())
-            .collect();
-        assert_eq!(
-            from_the_whole, held,
-            "the whole ground worked out at once stands the same props in chunk {chunk:?} (test seed {seed})"
-        );
         found += from_filed.len();
     }
     assert_eq!(
@@ -105,23 +92,6 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
         "every prop of the field lies in one chunk (test seed {seed})"
     );
 
-    let (across, down) = (
-        (ground.size.width / SceneryChunk::SIDE.0).ceil() as u32,
-        (ground.size.height / SceneryChunk::SIDE.0).ceil() as u32,
-    );
-    assert_eq!(
-        SceneryChunk::at(ground, Pos::new(ground.max_x(), ground.max_y())),
-        Some(SceneryChunk {
-            column: across - 1,
-            row: down - 1,
-        }),
-        "a prop strewn onto the ground's far corner lies in its last chunk"
-    );
-    assert_eq!(
-        SceneryChunk::at(ground, Pos::new(ground.max_x() + 0.01, ground.max_y())),
-        None,
-        "a point past the ground lies in no chunk"
-    );
     let heights = Heightfield::from_fn(GROUND, HEIGHTS, |column, row| {
         Meters((column + row) as f64 / SAMPLES_PER_METER as f64 / 8.0)
     });

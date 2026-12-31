@@ -7,7 +7,6 @@ use engine::core::content::{
 };
 use engine::core::script::RoutineDef;
 use engine::systems::GameSettings;
-use engine::systems::area::AreaDef;
 use engine::systems::npc::{NpcDef, NpcId};
 use engine::systems::quest::{NEVER_OFFERED, NEVER_TURNED_IN, QuestDef};
 use serde_json::{Value, json};
@@ -28,10 +27,6 @@ fn told(report: &LoadReport) -> Vec<(String, String, String)> {
             )
         })
         .collect()
-}
-
-fn refused(game: Game) -> LoadReport {
-    game.try_load().err().expect("refused")
 }
 
 fn lacking(file: &str, pointer: &str, problem: &str) -> (String, String, String) {
@@ -56,7 +51,7 @@ fn half_made() -> Game {
 
 #[test]
 fn every_value_only_a_thing_can_say_that_is_missing_is_told_at_once_where_it_is_missing() {
-    let report = refused(half_made());
+    let report = Game::refused(half_made());
     assert_eq!(
         told(&report),
         [
@@ -79,7 +74,7 @@ fn every_value_only_a_thing_can_say_that_is_missing_is_told_at_once_where_it_is_
         "what is based on the wolf lacks what the wolf does and is not told apart: {report}"
     );
 
-    let taken = refused(half_made().row(
+    let taken = Game::refused(half_made().row(
         "npc",
         "wolf",
         json!({ "name": "Wolf", "look": null, "leash": null }),
@@ -96,7 +91,7 @@ fn every_value_only_a_thing_can_say_that_is_missing_is_told_at_once_where_it_is_
         "null where nothing stands in: {taken}"
     );
 
-    let hunt = refused(
+    let hunt = Game::refused(
         game()
             .npc("wolf", 5.0, json!({}))
             .resource("coin", 20)
@@ -528,7 +523,7 @@ fn a_node_that_lacks_what_it_needs_is_left_out_while_the_game_is_made() {
             .unwrap_or_else(|| panic!("{case}: the warden is read"));
         assert_eq!(nodes_of(&made, warden), left, "{case}: less what lacks");
 
-        let refused = refused(game);
+        let refused = Game::refused(game);
         let rules: Vec<&str> = (refused.errors.iter())
             .map(|error| error.problem.rule)
             .collect();
@@ -553,7 +548,7 @@ fn a_private_area_is_whole_or_none_at_all() {
     };
     let rules = json!({ "lasts": 60.0 });
     let gap = |own: Value| {
-        let report = refused(private(own, rules.clone()));
+        let report = Game::refused(private(own, rules.clone()));
         let found: Vec<(String, &str)> = report
             .errors
             .iter()
@@ -584,9 +579,7 @@ fn a_private_area_is_whole_or_none_at_all() {
         .area("vault", &Map::open(8, 8), json!([]))
         .edit_default("area", |area| area["private"] = rules.clone())
         .load();
-    let vault = content
-        .by_path::<AreaDef>(&path("area", "vault"))
-        .expect("the vault");
+    let vault = testkit::area_id(&content, "vault");
     assert!(
         vault.get(&content).private.is_none(),
         "what the default says of a private area makes none private"
@@ -651,35 +644,27 @@ fn a_default_file_says_all_a_thing_can_leave_to_it_and_nothing_only_a_thing_can(
         ),
     ];
     for (game, expected) in cases {
-        let report = refused(game);
+        let report = Game::refused(game);
         assert_eq!(told(&report), [expected], "{report}");
     }
 
-    let settings = refused(game().edit_default("settings", |settings| {
+    let settings = Game::refused(game().edit_default("settings", |settings| {
         let settings = settings.as_object_mut().expect("settings");
         settings.remove("sight");
     }));
     assert_eq!(settings.errors.len(), 1, "{settings}");
     assert_eq!(settings.errors[0].file, "starter/default.settings.json");
-}
 
-/// A default file's values are read whether or not anything takes them, so none waits in it to
-/// break the first thing that does.
-#[test]
-fn a_wrong_value_no_thing_takes_from_a_default_file_is_refused_there() {
-    let report = refused(game().edit_default("area", |area| {
+    let untaken = Game::refused(game().edit_default("area", |area| {
         area["private"] = json!({ "lasts": "an hour" });
     }));
-    let found: Vec<(&str, &str, &str)> = report
-        .errors
-        .iter()
-        .map(|error| (error.file.as_str(), error.at.pointer(), error.problem.rule))
-        .collect();
+    let file = "starter/default.area.json";
     assert_eq!(
-        found,
-        [("starter/default.area.json", "/private/lasts", "wrong type")],
-        "{report}"
+        testkit::rules_in(&untaken, file),
+        ["wrong type"],
+        "{untaken}"
     );
+    assert_eq!(untaken.errors[0].at.pointer(), "/private/lasts");
 }
 
 #[test]
@@ -738,7 +723,7 @@ fn an_npc_speaks_once_it_has_letters_and_needs_a_clip_for_each() {
     );
     let gaps: Vec<&str> = making.gaps().iter().map(|gap| gap.at.pointer()).collect();
     assert_eq!(gaps, ["/voice/letters"]);
-    let told = told(&refused(short));
+    let told = told(&Game::refused(short));
     assert!(
         told.iter().any(|(file, at, problem)| {
             *file == path("npc", "wolf")

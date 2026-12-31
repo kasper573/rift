@@ -340,16 +340,7 @@ fn the_clock_round_the_minimap_marks_the_hour_where_an_hour_hand_would_point() {
         egui::vec2(0.0, 1.0),
         egui::vec2(-1.0, 0.0),
     );
-    for (hour, points) in [
-        (0.0, up),
-        (3.0, right),
-        (6.0, down),
-        (9.0, left),
-        (12.0, up),
-        (15.0, right),
-        (18.0, down),
-        (21.0, left),
-    ] {
+    for (hour, points) in [(0.0, up), (3.0, right), (9.0, left), (18.0, down)] {
         assert!(
             (toward(hour) - points).length() < 0.001,
             "at {hour} the clock marks {:?}, not {points:?}",

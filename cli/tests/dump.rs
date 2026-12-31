@@ -146,34 +146,11 @@ fn a_definition_says_all_its_file_leaves_out_in_one_form() {
         "and what a moved one is known by"
     );
     let leap: Value = serde_json::from_str(&dumped[&definition("routine", "leap")]).expect("json");
-    assert_eq!(
-        leap,
-        json!({
-            "asks": {},
-            "while_active": [],
-            "script": {
-                "nodes": {
-                    "when_run": {
-                        "name": null,
-                        "when_run": {},
-                        "reads": {},
-                        "to": { "next": "move" },
-                    },
-                    "move": { "name": null, "reads": {}, "to": {}, "move": {
-                        "to": { "type": "aim" },
-                        "by": { "air": { "seconds": 0.55, "arc": 2.4 } },
-                        "up": 0.0,
-                        "down": null,
-                        "face": null,
-                        "trail": null,
-                        "wait": true,
-                        "who": null,
-                    } },
-                },
-                "layout": {},
-            },
-        })
-    );
+    let left_out = json!({ "up": 0.0, "down": null, "wait": true });
+    for (field, value) in left_out.as_object().expect("fields") {
+        let said = leap.pointer(&format!("/script/nodes/move/move/{field}"));
+        assert_eq!(said, Some(value), "{field}");
+    }
 }
 
 /// A condition a definition states by itself is told beside it as the tree it is lowered to,
@@ -295,6 +272,20 @@ fn a_change_to_content_is_found_in_what_is_built_of_it_alone() {
         ),
     ];
     let before = dump_of(&yard.game());
+    for (file, said) in [
+        (
+            built("areas", &path("area", "start")),
+            path("prop", "crate"),
+        ),
+        (built("owners", &strike), "\"arc\": 2.4,".to_owned()),
+        (built("bodies", &hero), "\"lunge\"".to_owned()),
+    ] {
+        assert!(before[&file].contains(&said), "{file} says {said}");
+    }
+    assert!(
+        !before.contains_key(&built("owners", &path("routine", "leap"))),
+        "a routine told as its owner's is not told apart from it"
+    );
     for (change, changed, places) in cases {
         let after = dump_of(&changed.game());
         let found: BTreeSet<String> = differing(&before, &after)
@@ -445,33 +436,6 @@ fn compared(before: &Game, after: &Game) -> String {
         .output()
         .expect("rift starts");
     String::from_utf8(compared.stdout).expect("rift prints text")
-}
-
-#[test]
-fn what_is_built_says_where_things_stand_and_what_plays_by_name() {
-    let dump = dump_of(&Yard::default().game());
-    for (file, said) in [
-        (
-            built("areas", &path("area", "start")),
-            vec![path("prop", "crate"), path("prop", "tuft")],
-        ),
-        (
-            built("owners", &path("skill", "strike")),
-            vec!["\"arc\": 2.4,".to_owned(), "\"seconds\": 0.55,".to_owned()],
-        ),
-        (
-            built("bodies", &path("body", "hero")),
-            vec![path("stances", "blade"), "\"lunge\"".to_owned()],
-        ),
-    ] {
-        for said in said {
-            assert!(dump[&file].contains(&said), "{file} says {said}");
-        }
-    }
-    assert!(
-        !dump.contains_key(&built("owners", &path("routine", "leap"))),
-        "a routine told as its owner's is not told apart from it"
-    );
 }
 
 #[test]

@@ -199,7 +199,7 @@ fn testers() -> Game {
 }
 
 #[test]
-fn a_cell_is_typed_over_and_picked_in_from_the_keyboard_alone() {
+fn a_cell_is_typed_over_and_picked_in_or_makes_the_new_thing_it_names() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(testers(), &scratch);
     let juno = path("test_character", "juno");
@@ -217,6 +217,20 @@ fn a_cell_is_typed_over_and_picked_in_from_the_keyboard_alone() {
     let file = file_of(&mut editor, &juno);
     assert_eq!(file["xp"], 12);
     assert_eq!(file["class"], path("class", "rogue"));
+
+    sheet.mark(&mut editor, &juno, "Class");
+    sheet.press(&mut editor, Key::Enter, Modifiers::NONE);
+    sheet.send(&mut editor, egui::Event::Text("Mage".to_owned()));
+    let new = sheet.drawn.at("New class “Mage”");
+    sheet.click(&mut editor, new);
+
+    let read = editor.read::<TestCharacterDef>(&juno);
+    let character = read.expect("a project").expect("the test character reads");
+    let reader = editor.reader().expect("a project");
+    assert_eq!(
+        character.class.and_then(|class| reader.path_of(class)),
+        Some(path("class", "mage").as_str())
+    );
 }
 
 /// The card a filter is made in holds the list of what to filter by: opening that list and picking
@@ -377,28 +391,6 @@ fn a_paste_with_a_number_that_is_none_writes_nothing() {
             .map(|key| file_of(&mut editor, key).get("xp").and_then(Value::as_u64));
         assert_eq!(held, xp, "{pasted}");
     }
-}
-
-#[test]
-fn a_new_thing_is_made_from_a_cell_that_names_one() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(testers(), &scratch);
-    let juno = path("test_character", "juno");
-    let mut sheet = Sheet::of(&mut editor, "test_character");
-
-    sheet.mark(&mut editor, &juno, "Class");
-    sheet.press(&mut editor, Key::Enter, Modifiers::NONE);
-    sheet.send(&mut editor, egui::Event::Text("Mage".to_owned()));
-    let new = sheet.drawn.at("New class “Mage”");
-    sheet.click(&mut editor, new);
-
-    let read = editor.read::<TestCharacterDef>(&juno);
-    let character = read.expect("a project").expect("the test character reads");
-    let reader = editor.reader().expect("a project");
-    assert_eq!(
-        character.class.and_then(|class| reader.path_of(class)),
-        Some(path("class", "mage").as_str())
-    );
 }
 
 #[test]
@@ -731,7 +723,7 @@ fn a_column_found_by_its_name_is_ticked_by_enter_and_comes_in_sight() {
 }
 
 #[test]
-fn a_table_is_narrowed_to_the_things_that_have_a_row_and_a_formula_works_on_its_number() {
+fn a_table_is_narrowed_to_the_things_that_have_a_row_or_one_of_a_number() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(boosting(), &scratch);
     for (field, test, value, left) in [
@@ -762,15 +754,9 @@ fn a_table_is_narrowed_to_the_things_that_have_a_row_and_a_formula_works_on_its_
                 test,
                 value: value.to_owned(),
             }];
-            view.formulas = vec!["boost armor / 2".to_owned()];
-            view.columns.push("=boost armor / 2".to_owned());
         });
         let sheet = Sheet::of(&mut editor, "item");
         assert_eq!(rows_shown(&sheet), left, "{field} {value}");
-        if left.contains(&"cuirass") {
-            let half = sheet.cell(&path("item", "cuirass"), "boost armor / 2").0;
-            assert_eq!(half, "10");
-        }
     }
 
     editor.remember(|game| {

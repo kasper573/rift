@@ -28,7 +28,7 @@ use engine::core::units::{Degrees, MeterSize, Meters};
 use engine::core::vfx::render::VfxMaterialsPlugin;
 use engine::core::work::{Work, wait_for};
 use engine::systems::area::scenery::{Eyes, Restood, ShapedGround, Sight};
-use engine::systems::area::{self, Area, AreaDef, PropDef, scenery};
+use engine::systems::area::{self, Area, PropDef, scenery};
 use serde_json::json;
 use testkit::{Game, Map, box_footprint, box_glb, path, plain_png};
 
@@ -1268,9 +1268,7 @@ fn picture(game: Game, folder: &Path) -> (Content, Arc<Area>) {
 }
 
 pub fn pictured(content: &Content) -> Arc<Area> {
-    let id = content
-        .by_path::<AreaDef>(&path("area", "field"))
-        .expect("the field loads");
+    let id = testkit::area_id(content, "field");
     wait_for(|off| area::picture(content, area::Pictured::Area(id), area::Kept::All, off))
         .expect("the field is pictured")
         .area

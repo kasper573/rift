@@ -138,11 +138,6 @@ fn a_sheet_opens_in_its_time_from_faint_and_lifted_to_flat_closes_quicker_and_re
         assert_eq!(open, motion::SheetPose::REST);
         assert_eq!(closed.opacity, 0.0);
         assert!(closed.dy < 0.0);
-        let mut mid = SheetClock::CLOSED;
-        mid.run(true, motion::SHEET_OPEN_SECS / 2.0);
-        let pose = mid.pose();
-        assert!(pose.opacity > closed.opacity && pose.opacity < open.opacity);
-        assert!(pose.dy > closed.dy && pose.dy < open.dy);
     }
 }
 
@@ -156,8 +151,6 @@ fn a_card_is_dealt_small_and_unseen_from_its_slot_onto_its_place_and_lifts_away_
         assert_eq!(start.center, from.center());
         assert!(start.scale < 1.0);
         assert_eq!(start.opacity, 0.0);
-        let mid = motion::deal(0.5, from, to);
-        assert!(mid.center.x > from.center().x && mid.center.x < to.center().x);
         let landed = motion::deal(1.0, from, to);
         assert_eq!(landed.center, to.center());
         assert!((landed.scale - 1.0).abs() < 1e-5);

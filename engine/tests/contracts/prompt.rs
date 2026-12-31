@@ -173,13 +173,13 @@ fn the_loader_refuses_a_prompt_without_slots_and_an_offer_read_where_none_was_ha
     let slotless = refused(|keeper| {
         keeper["script"]["nodes"]["ask"]["ask_for_items"]["slots"] = json!(0);
     });
-    assert_eq!(rules(&slotless), ["no slots"]);
+    assert_eq!(testkit::rules(&slotless), ["no slots"]);
 
     let closed = refused(|keeper| {
         keeper["script"]["nodes"]["slip"]["to"] = json!({ "next": "if" });
     });
     assert_eq!(
-        rules(&closed),
+        testkit::rules(&closed),
         ["not handed on"; 2],
         "closed with nothing in it, the prompt hands on no offer to either step that reads one"
     );
@@ -265,15 +265,7 @@ fn game(change: impl FnOnce(&mut Value)) -> Game {
 }
 
 fn refused(change: impl FnOnce(&mut Value)) -> LoadReport {
-    game(change).try_load().err().expect("refused")
-}
-
-fn rules(report: &LoadReport) -> Vec<&str> {
-    report
-        .errors
-        .iter()
-        .map(|error| error.problem.rule)
-        .collect()
+    game(change).refused()
 }
 
 /// Talks to the keeper until the lock's prompt stands open.

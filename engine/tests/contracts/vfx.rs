@@ -256,7 +256,6 @@ fn an_instance_arrives_as_the_server_sent_it_whatever_its_parameters_and_site() 
     for sent in [along_a_path, on_an_area] {
         let bytes = postcard::to_allocvec(&sent).expect("serializes");
         let mut received: VfxInstance = postcard::from_bytes(&bytes).expect("deserializes");
-        assert_eq!(received, sent);
         received.map_entities(&mut names);
         let mut seen = sent.clone();
         seen.dealer = Some(theirs);

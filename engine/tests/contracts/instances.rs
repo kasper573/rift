@@ -913,12 +913,8 @@ fn a_character_asked_for_inside_a_copy_is_carried_to_its_way_out() {
 #[test]
 fn a_game_whose_instances_cannot_be_played_is_refused() {
     let rules = |game: Game| -> Vec<&'static str> {
-        let report = game.try_load().err().expect("refused");
-        report
-            .errors
-            .iter()
-            .map(|error| error.problem.rule)
-            .collect()
+        let report = game.refused();
+        testkit::rules(&report)
     };
     let door = |change: &dyn Fn(&mut Value)| {
         game(2).edit("item", "vault_key", |key| {

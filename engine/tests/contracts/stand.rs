@@ -30,9 +30,7 @@ const TRACK_WIDTH: f64 = 4.0;
 fn a_terrains_stand_grows_its_props_wherever_it_paints_the_ground_as_densely_as_it_says_alike_every_time_clear_of_placed_props_ways_and_skips_and_the_walk_goes_round_them()
  {
     let content = woodland().load_to_play();
-    let id = content
-        .by_path::<AreaDef>(&path("area", "wood"))
-        .expect("the wood");
+    let id = testkit::area_id(&content, "wood");
     let wood = area::load(&content, id);
     let bounds = wood.size.bounds();
     let grown = |area: &area::Area| -> Vec<PropPlacement> {
@@ -117,9 +115,7 @@ fn a_terrains_stand_grows_its_props_wherever_it_paints_the_ground_as_densely_as_
 fn a_wood_sown_thick_grows_spaced_apart_in_groves_with_bushes_in_its_glades_and_its_kinds_in_patches()
  {
     let content = copse().load_to_play();
-    let id = content
-        .by_path::<AreaDef>(&path("area", "copse"))
-        .expect("the copse");
+    let id = testkit::area_id(&content, "copse");
     let copse = area::load(&content, id);
     let bounds = copse.size.bounds();
     let grown: Vec<PropPlacement> = (SceneryChunk::all(bounds))
@@ -259,9 +255,7 @@ fn a_wood_sown_thick_grows_spaced_apart_in_groves_with_bushes_in_its_glades_and_
 #[test]
 fn a_stand_grows_in_clumps_of_its_own_and_one_of_the_same_clumps_lies_round_it() {
     let content = copse().load_to_play();
-    let id = content
-        .by_path::<AreaDef>(&path("area", "copse"))
-        .expect("the copse");
+    let id = testkit::area_id(&content, "copse");
     let copse = area::load(&content, id);
     let bounds = copse.size.bounds();
     let grown: Vec<PropPlacement> = (SceneryChunk::all(bounds))
@@ -441,7 +435,6 @@ const STONES: Clumps = Clumps { open: 0.7, ..CRAGS };
 #[test]
 fn an_area_that_follows_an_edit_of_it_stands_as_one_loaded_with_it() {
     let moved = |scene: &mut Value| scene[0]["at"]["x"] = json!(420.0);
-    let bent = |scene: &mut Value| scene[1]["points"][1]["y"] = json!(140.0);
     let gone = |scene: &mut Value| {
         scene.as_array_mut().expect("nodes").pop();
     };
@@ -456,12 +449,6 @@ fn an_area_that_follows_an_edit_of_it_stands_as_one_loaded_with_it() {
     };
     let edits = [
         ("the rock moved", woodland().edit_scene("wood", moved)),
-        (
-            "the track bent",
-            woodland()
-                .edit_scene("wood", moved)
-                .edit_scene("wood", bent),
-        ),
         ("the track gone", woodland().edit_scene("wood", gone)),
         ("a hill raised", raised(woodland(), 3.0)),
         ("raised higher", raised(woodland(), 4.0)),

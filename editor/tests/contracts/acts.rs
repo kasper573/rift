@@ -9,9 +9,7 @@ use editor::project::{ContentEdit, Project};
 use editor::rows;
 use editor::tabs::{EditorPage, page_in_front};
 use editor::views::area::nodes;
-use engine::core::content::{
-    ContentFile, LoadError, RULES_FILE, SETTINGS_FILE, default_file, fields_file,
-};
+use engine::core::content::{ContentFile, LoadError, RULES_FILE, SETTINGS_FILE, fields_file};
 use engine::core::ground::RainMap;
 use engine::systems::area::AreaDef;
 use engine::systems::area::scene::SceneNode;
@@ -1437,33 +1435,6 @@ fn a_thing_that_must_stay_says_why_in_the_words_of_what_needs_it() {
     assert!(told.text.contains("no storey 2 there"), "{}", told.text);
     assert_eq!(front(&editor), Some(loft));
     assert_eq!(bytes_of(&mut editor), before);
-}
-
-/// The steps call a thing what its designer reads: what every creature starts from by its kind, a
-/// group as its list words it. Neither what is done nor what is taken back is told of.
-#[test]
-fn an_act_goes_by_the_names_things_go_by_and_is_never_told_of() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(camp(), &scratch);
-    let last = |editor: &Editor| {
-        let project = editor.project.as_ref().expect("a project");
-        let step = project.history.steps().last().expect("a step");
-        step.words.clone()
-    };
-    let mut page = Page::at(&mut editor, "npc", vec![default_file("npc")]);
-    page.type_in(&mut editor, "/leash", "5");
-    assert_eq!(last(&editor), "Edit leash of Creature default");
-    editor.undo();
-    editor.redo();
-
-    lists::show_list(&mut editor, lists::list_of_kind("npc").expect("a list"));
-    rows::rename(&mut editor, "wilds", "wastes").expect("renamed");
-    editor.finish_busy();
-    assert_eq!(last(&editor), "Wilds renamed to Wastes");
-    rows::duplicate(&mut editor, &path("npc", "orc")).expect("a copy");
-    support::settled(&mut editor);
-    editor.tell_of_load();
-    assert_eq!(editor.messages.newest(), None);
 }
 
 /// What names a thing is told of an area's scene as its nodes come, go and move about, and that is

@@ -172,7 +172,7 @@ fn a_reference_to_nothing_players_read_the_name_of_is_refused_where_it_stands() 
     let looped = noted("").edit("npc", "wren", |wren| {
         wren["name"] = json!("Keeper of <ref>rod.item.json</ref>");
     });
-    let told = looped.try_load().err().expect("refused").to_string();
+    let told = looped.refused().to_string();
     assert!(
         told.contains("another thing"),
         "a name made of itself: {told}"

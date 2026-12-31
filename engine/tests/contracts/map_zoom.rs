@@ -21,8 +21,8 @@ use engine::core::text::KeyNames;
 use engine::core::units::{Meters, Storey};
 use engine::core::vfx::render::VfxMaterialsPlugin;
 use engine::core::work::Work;
+use engine::systems::area::AreaTag;
 use engine::systems::area::scenery::{PropKinds, SceneryPlugin};
-use engine::systems::area::{AreaDef, AreaTag};
 use engine::systems::area_map::pictures::{self, MapPictures};
 use engine::systems::area_map::tab::{MapMenuTab, MapTabLook};
 use engine::systems::area_map::{MapReaches, MarksShown, sheet_span};
@@ -349,9 +349,7 @@ fn map_reads(
     at: Pos<Meters>,
 ) -> (egui::Context, tempfile::TempDir) {
     engine::systems::insert_content(world, content);
-    let area = content
-        .by_path::<AreaDef>(&path("area", "land"))
-        .expect("the land");
+    let area = testkit::area_id(content, "land");
     let me = world
         .spawn((AreaTag { area }, RenderPosition(at, Storey::GROUND)))
         .id();

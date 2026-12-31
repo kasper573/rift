@@ -95,9 +95,7 @@ fn a_command_cools_down_for_its_sender_once_it_runs_and_not_when_it_is_refused()
 
     let content = sim.world.resource::<Content>().clone();
     let snapshot = CharacterSnapshot::of_live(&sim.world, me).expect("a character to save");
-    let camp_area = content
-        .by_path::<AreaDef>(&path("area", "camp"))
-        .expect("the camp");
+    let camp_area = testkit::area_id(&content, "camp");
     let now = sim.world.resource::<WallClock>().now;
     let mut next = camp(game());
     next.world.resource_mut::<WallClock>().now = now.after(Seconds(20.0));

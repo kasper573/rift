@@ -213,6 +213,16 @@ fn vocabulary() -> Vec<Says> {
             json!({ "type": "distance", "to": player }),
             json!({ "type": "distance", "actor": subject }),
         ),
+        says(
+            "item",
+            "when_hit",
+            json!({ "type": "distance", "to": told("attacker") }),
+            json!({
+                "type": "distance",
+                "actor": { "type": "event", "event": "attacker" },
+                "from": subject,
+            }),
+        ),
         of_npc(told("kept"), json!({ "type": "local", "local": "kept" })),
         says("command", "when_sent", told("fee"), json!({ "var": "fee" })),
         of_npc(
@@ -427,6 +437,11 @@ fn every_word_of_a_formula_asks_what_it_says_of_whom_it_names() {
         tag_names(&says.word, &mut asked);
     }
     each(vocabulary(), |says| {
+        let read: Formula = parse_in(content(), says.word.clone());
+        let (written, _) =
+            with_content(ContentScope::of(content()), || serde_json::to_value(&read));
+        assert_eq!(written.expect("a formula is written"), says.word);
+
         let (means, comes_to) = lowered(says.kind, &says.trigger, &says.word);
         assert_eq!(
             sorted(means),
@@ -470,27 +485,6 @@ fn gives(word: &Value, kind: &str, ty: ValueType) -> bool {
 
 /// The word that is read only where a move stands, which the tests of it read.
 const ELSEWHERE: [&str; 1] = ["each"];
-
-#[test]
-fn every_formula_is_written_back_as_it_was_read() {
-    each(vocabulary(), |says| {
-        let read: Formula = parse_in(content(), says.word.clone());
-        let (written, _) =
-            with_content(ContentScope::of(content()), || serde_json::to_value(&read));
-        assert_eq!(written.expect("a formula is written"), says.word);
-    });
-}
-
-#[test]
-fn a_distance_is_measured_from_whoever_the_steps_are_done_by() {
-    let to = json!({ "type": "distance", "to": told("attacker") });
-    let (of_item, _) = lowered("item", &json!({ "when_hit": {} }), &to);
-    let attacker = json!({ "type": "event", "event": "attacker" });
-    assert_eq!(
-        sorted(of_item),
-        sorted(json!({ "type": "distance", "actor": attacker, "from": { "type": "subject" } }))
-    );
-}
 
 #[test]
 fn a_word_that_asks_of_nobody_there_is_refused() {

@@ -62,9 +62,7 @@ fn a_driver_finds_the_games_things_through_the_probe() {
         )
         .engine_rows()
         .load();
-    let area = content
-        .by_path::<AreaDef>(&path("area", "yard"))
-        .expect("the yard");
+    let area = testkit::area_id(&content, "yard");
 
     let game: ProbeGame = ask(&content, &ProbeGameQuestion::Game);
     assert_eq!(game.initial_spawn.at, Pos::new(8.0, 1.0));

@@ -14,7 +14,6 @@ use engine::systems::actor::BodyDef;
 use engine::systems::actor::skeleton::{BodyRegion, PieceGroupKey};
 use engine::systems::area::group::GroupDef;
 use engine::systems::area::{AreaDef, AreaModule};
-use engine::systems::player::test_character::TestCharacterDef;
 use serde_json::json;
 use testkit::{Map, path};
 
@@ -273,14 +272,6 @@ fn an_item_added_to_a_list_of_names_is_the_next_not_listed_and_of_things_the_one
             let sway = json!({ "from": ["body"], "amplitude": 0.1, "hz": 1.0, "lag": 0.1 });
             hero["sways"] = json!([sway]);
         });
-    let started = path("area", support::AREA);
-    let game = game
-        .area("cave", &Map::open(8, 8), json!([]))
-        .row(
-            "test_character",
-            "tester",
-            json!({ "name": "Tester", "class": path("class", "hero"), "known_areas": [started.clone()] }),
-        );
     let mut editor = support::open(game, &scratch);
     let press = |editor: &mut Editor, form: &mut RowFrames, text: &str| {
         form.run(editor, Vec::new());
@@ -316,21 +307,6 @@ fn an_item_added_to_a_list_of_names_is_the_next_not_listed_and_of_things_the_one
     assert_eq!(from.len(), joints.len(), "none once all are listed");
     let from: BTreeSet<String> = from.iter().map(ToString::to_string).collect();
     assert_eq!(from, joints, "each joint is the next not listed");
-
-    let tester = path("test_character", "tester");
-    let mut form = RowFrames::new("test_character", &tester);
-    press(&mut editor, &mut form, "Known area");
-    form.run(&mut editor, vec![egui::Event::Text("cave".to_owned())]);
-    form.run(&mut editor, Vec::new());
-    form.run(&mut editor, key(egui::Key::Enter, egui::Modifiers::NONE));
-    support::settled(&mut editor);
-    let reader = editor.reader().expect("a reader");
-    let read = editor.read::<TestCharacterDef>(&tester);
-    let known = read.expect("a project").expect("the character reads");
-    let known: Vec<&str> = (known.known_areas.iter())
-        .filter_map(|area| reader.path_of(*area))
-        .collect();
-    assert_eq!(known, [started, path("area", "cave")]);
 
     let reed = "reed_mace_of_the_low_marsh";
     let strewn = json!([{

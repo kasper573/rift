@@ -7,7 +7,7 @@ use engine::core::units::{Degrees, MeterSize, Meters};
 use engine::systems::area::prop::{PropDef, PropId};
 use engine::systems::area::scenery::expand::{self, ChunkSpan, SceneryChunk};
 use engine::systems::area::scenery::tree::{self, SceneryNode, Thinning};
-use engine::systems::area::{self, AreaDef, PropPlacement};
+use engine::systems::area::{self, PropPlacement};
 use serde_json::json;
 use testkit::{Game, Map, path, round_footprint};
 
@@ -64,9 +64,7 @@ fn a_node_of_the_tree_holds_only_props_its_children_hold_and_no_more_than_its_co
         })
         .hero("forest", 1.0, 1.0)
         .load();
-    let id = content
-        .by_path::<AreaDef>(&path("area", "forest"))
-        .expect("the forest loads");
+    let id = testkit::area_id(&content, "forest");
     let forest = area::load(&content, id);
     let ground = forest.size.bounds();
     let prop = |name: &str| -> PropId {

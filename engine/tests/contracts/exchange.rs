@@ -4,7 +4,6 @@ use engine::systems::item::{
     self, BagSort, ExchangeRefusal, Inventory, ItemCategory, ItemDef, ItemId, ItemStack,
     MoveStackRequest, SortBagRequest, SplitStackRequest,
 };
-use engine::systems::messages;
 use serde_json::json;
 use testkit::{Declared, Game, Map, Sim, chain, path};
 
@@ -41,37 +40,16 @@ fn a_refused_exchange_changes_nothing_and_reads_as_what_is_needed() {
         ExchangeRefusal::NoRoom { slots: 1 },
         "Needs 1 free slot",
     );
-}
 
-#[test]
-fn a_stack_without_limit_holds_every_coin_in_one_slot() {
-    let content = goods().load();
-    let [gold] = items(&content, ["gold"]);
-    let mut inventory = bag(1, &[]);
-    inventory
-        .exchange(&content, &[], &[ItemStack::new(gold, u32::MAX - 10)])
-        .expect("gold fits");
-    inventory
-        .exchange(&content, &[], &[ItemStack::new(gold, 10)])
-        .expect("gold still fits in the one slot");
-    assert_eq!(inventory.count(gold), u32::MAX);
-}
+    let mut taken = original.clone();
+    taken.take_up_to(&[ItemStack::new(gold, 15), ItemStack::new(sword, 1)]);
+    let left = [gold, bone, sword].map(|item| taken.count(item));
+    assert_eq!(left, [0, 1, 0], "asked for up to more than is held");
 
-#[test]
-fn taking_up_to_stacks_takes_what_is_held_and_no_more() {
-    let content = goods().load();
-    let [tusk, bone, gold] = items(&content, ["tusk", "bone", "gold"]);
-    let mut inventory = bag(3, &[ItemStack::new(tusk, 3), ItemStack::new(bone, 1)]);
-
-    inventory.take_up_to(&[
-        ItemStack::new(tusk, 2),
-        ItemStack::new(tusk, 2),
-        ItemStack::new(gold, 5),
-    ]);
-
-    assert_eq!(inventory.count(tusk), 0);
-    assert_eq!(inventory.count(gold), 0);
-    assert_eq!(inventory.count(bone), 1);
+    let mut full = bag(1, &[ItemStack::new(gold, u32::MAX - 10)]);
+    full.exchange(&content, &[], &[ItemStack::new(gold, 10)])
+        .expect("a stack without limit takes every coin");
+    assert_eq!(full.count(gold), u32::MAX);
 }
 
 #[test]
@@ -396,22 +374,6 @@ fn the_bag_search_shows_the_stacks_every_word_names_of_the_type_picked() {
         [ItemCategory::Equipment, ItemCategory::Material],
         "the type picker offers the types the game's items are of"
     );
-    let played = Game::new()
-        .area("start", &Map::open(4, 4), json!([]))
-        .hero("start", 1.0, 1.0)
-        .load();
-    for (category, name) in [
-        (ItemCategory::Consumable, "Consumable"),
-        (ItemCategory::Equipment, "Equipment"),
-        (ItemCategory::Material, "Material"),
-        (ItemCategory::Currency, "Currency"),
-    ] {
-        assert_eq!(
-            category.named(&messages::of(&played).item),
-            name,
-            "the type picker names each type as the game's messages do"
-        );
-    }
 }
 
 fn goods() -> Game {

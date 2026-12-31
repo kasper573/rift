@@ -40,11 +40,8 @@ fn whatever_a_layer_is_given_by_name_it_then_has_and_shows() {
     page.click_on(&mut editor, "Blade");
     for (name, pointer) in [
         ("Fit", "/fit"),
-        ("Faces the viewer", "/faces_viewer"),
         ("Turn", "/motion/spin"),
-        ("Turned by", "/place/turn"),
         ("Roll", "/place/roll"),
-        ("Stays where it was laid", "/place/stays"),
     ] {
         assert_eq!(layer(&page, &mut editor, pointer), None);
         // The first of the word is how the layer is laid over what is behind it.

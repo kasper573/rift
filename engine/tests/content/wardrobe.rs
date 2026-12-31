@@ -526,6 +526,23 @@ fn what_a_body_wears_is_held_to_its_wardrobe_its_slots_and_its_paints() {
             rule: "unknown paint",
         },
         Case {
+            case: "a script dressing somebody in a colour of a paint the body lacks",
+            change: |game| {
+                let look = json!({ "body": path("body", "man"), "colours": { "fur": [1, 2, 3] } });
+                let dresses = json!([{ "change_look": { "look": look } }]);
+                hermit(game, json!({ "body": path("body", "man") })).edit(
+                    "npc",
+                    "hermit",
+                    |hermit| {
+                        hermit["script"] =
+                            testkit::chain(json!({ "when_started": {} }), dresses.clone());
+                    },
+                )
+            },
+            file: path("npc", "hermit"),
+            rule: "unknown paint",
+        },
+        Case {
             case: "an item worn in a slot the body lacks",
             change: |game| worn(game, "crown", "feet", &[]),
             file: path("item", "crown"),

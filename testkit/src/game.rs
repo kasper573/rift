@@ -24,6 +24,7 @@ use engine::systems::area;
 use engine::systems::area::prop::PROP_GLB;
 use engine::systems::area::scene::SCENE;
 use engine::systems::area::stages::RAIN;
+use engine::systems::area::{AreaDef, AreaId};
 use engine::systems::input::map::{InputAction, InputBinding};
 use engine::systems::item;
 use engine::systems::liquid::LIQUID;
@@ -167,6 +168,12 @@ pub fn round_footprint(radius: f64) -> Value {
         json!({ "x": radius * angle.cos(), "y": radius * angle.sin() })
     });
     json!([corners.collect::<Vec<_>>()])
+}
+
+/// The area a test declares as `name`.
+pub fn area_id(content: &Content, name: &str) -> AreaId {
+    let id = content.by_path::<AreaDef>(&path("area", name));
+    id.unwrap_or_else(|| panic!("no area `{name}`"))
 }
 
 /// What names the content of type `table` a test declares as `name`: a row of a list its word,

@@ -18,15 +18,9 @@ fn another_version_is_refused_last() {
             settings["content_version"] = json!("deadbeef");
             settings["start"]["area"] = json!("strat.area");
         })
-        .try_load()
-        .err()
-        .expect("refused");
+        .refused();
 
-    let rules: Vec<&str> = report
-        .errors
-        .iter()
-        .map(|error| error.problem.rule)
-        .collect();
+    let rules: Vec<&str> = testkit::rules(&report);
     assert_eq!(rules.last(), Some(&"content version"));
     assert!(rules.contains(&"missing file"), "{rules:?}");
     let version = report.errors.last().expect("an error");

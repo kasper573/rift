@@ -2,14 +2,11 @@ use engine::systems::area::stages::PROP;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use bevy::app::PluginsState;
 use bevy::camera::RenderTarget;
 use bevy::camera::visibility::RenderLayers;
 use bevy::image::ImageSampler;
 use bevy::prelude::*;
-use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
-use bevy::window::ExitCondition;
 use engine::core::audio::playback::Listener;
 use engine::core::content::Content;
 use engine::core::jobs::Handoff;
@@ -32,7 +29,7 @@ use engine::core::work::{Work, wait_for};
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::rain::{RainField, Shelter};
 use engine::systems::area::scenery::{self, Eyes, PropKindAsked, PropKinds, SceneryPlugin, Sight};
-use engine::systems::area::{self, AreaDef};
+use engine::systems::area::{self};
 use engine::systems::launch::LOCAL_DERIVED_MOST;
 use serde_json::json;
 use testkit::{Game, Map, box_glb, path};
@@ -381,47 +378,27 @@ fn hue([r, g, b]: [u8; 3]) -> f32 {
 /// the camera's picture.
 fn stand(gpu: &Gpu, game: Game, folder: &Path, profile: &Path, eye: Vec3) -> (App, Handle<Image>) {
     let content = game.load();
-    let id = content
-        .by_path::<AreaDef>(&path("area", "field"))
-        .expect("the field loads");
+    let id = testkit::area_id(&content, "field");
     let area =
         wait_for(|off| area::picture(&content, area::Pictured::Area(id), area::Kept::All, off))
             .expect("the field is pictured")
             .area;
     let mut app = App::new();
     engine::core::assets::serve_folder(&mut app, folder);
-    app.add_plugins(
-        DefaultPlugins
-            .set(WindowPlugin {
-                primary_window: None,
-                exit_condition: ExitCondition::DontExit,
-                ..default()
-            })
-            .disable::<bevy::winit::WinitPlugin>()
-            .disable::<bevy::log::LogPlugin>()
-            .set(gpu.renderer()),
-    )
-    .insert_resource(Rng::new(testkit::drawn_seed()))
-    .insert_resource(Handoff::NextFrame)
-    .insert_resource(Profile(profile.to_path_buf()))
-    .add_plugins((WorldScenePlugin, VfxMaterialsPlugin, SceneryPlugin))
-    .insert_resource(testkit::look())
-    .insert_resource(content.clone())
-    .insert_resource(VideoPreferences::default().at(Quality::Lowest))
-    .insert_resource(CloudDrift::carried_for(0.0))
-    .insert_resource(Daylight::Fixed)
-    .init_resource::<RainField>()
-    .init_resource::<Shelter>()
-    .init_resource::<Listener>()
-    .init_resource::<Read>()
-    .add_observer(|read: On<ReadbackComplete>, mut taken: ResMut<Read>| {
-        taken.0.push((read.entity, read.data.clone()));
-    });
-    while app.plugins_state() != PluginsState::Ready {
-        bevy::tasks::tick_global_task_pools_on_main_thread();
-    }
-    app.finish();
-    app.cleanup();
+    app.add_plugins(gpu.plugins())
+        .insert_resource(Rng::new(testkit::drawn_seed()))
+        .insert_resource(Handoff::NextFrame)
+        .insert_resource(Profile(profile.to_path_buf()))
+        .add_plugins((WorldScenePlugin, VfxMaterialsPlugin, SceneryPlugin))
+        .insert_resource(testkit::look())
+        .insert_resource(content.clone())
+        .insert_resource(VideoPreferences::default().at(Quality::Lowest))
+        .insert_resource(CloudDrift::carried_for(0.0))
+        .insert_resource(Daylight::Fixed)
+        .init_resource::<RainField>()
+        .init_resource::<Shelter>()
+        .init_resource::<Listener>();
+    crate::gpu::make_ready(&mut app);
     app.update();
     let world = app.world_mut();
     let middle = Pos::new(FIELD / 2.0, FIELD / 2.0);
@@ -466,26 +443,7 @@ fn stand(gpu: &Gpu, game: Game, folder: &Path, profile: &Path, eye: Vec3) -> (Ap
 /// The camera's picture as the world stands now, four bytes a pixel, `SIDE` square.
 fn picture(app: &mut App, image: &Handle<Image>) -> Vec<u8> {
     camera::forget_history(app.world_mut());
-    let readback = app.world_mut().spawn(Readback::texture(image.clone())).id();
-    assert!(
-        settle(app, Duration::from_secs(60), |app| {
-            app.world()
-                .resource::<Read>()
-                .0
-                .iter()
-                .any(|(entity, _)| *entity == readback)
-        }),
-        "the picture is read back"
-    );
-    let pixels = app
-        .world_mut()
-        .resource_mut::<Read>()
-        .0
-        .iter()
-        .find(|(entity, _)| *entity == readback)
-        .map(|(_, pixels)| pixels.clone())
-        .expect("the picture");
-    app.world_mut().despawn(readback);
+    let pixels = crate::gpu::read_back(app, image.clone());
     assert_eq!(
         pixels.len(),
         (SIDE * SIDE * 4) as usize,
@@ -493,10 +451,6 @@ fn picture(app: &mut App, image: &Handle<Image>) -> Vec<u8> {
     );
     pixels
 }
-
-/// What the camera read back, by the readback that asked for it.
-#[derive(Resource, Default)]
-struct Read(Vec<(Entity, Vec<u8>)>);
 
 /// The pixels within `window` of the picture's middle that are `wanted`: each one's row and
 /// colour.

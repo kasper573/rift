@@ -33,7 +33,7 @@ use engine::core::render::world::lod::SPLIT_SHARE;
 use engine::core::units::{Degrees, MeterSize, Meters};
 use engine::systems::area::prop::{PropDef, PropId};
 use engine::systems::area::scenery::tree::{self, SceneryNode, Thinning};
-use engine::systems::area::{self, AreaDef};
+use engine::systems::area::{self};
 use serde_json::json;
 use testkit::{Game, Map, path};
 
@@ -462,12 +462,7 @@ fn a_node_and_its_four_children_show_a_view_that_may_stand_either_the_same_props
         })
         .hero("forest", 1.0, 1.0)
         .load();
-    let forest = area::load(
-        &content,
-        content
-            .by_path::<AreaDef>(&path("area", "forest"))
-            .expect("the forest loads"),
-    );
+    let forest = area::load(&content, testkit::area_id(&content, "forest"));
     let ground = forest.size.bounds();
     let pine: PropId = content
         .by_path::<PropDef>(&path("prop", "pine"))

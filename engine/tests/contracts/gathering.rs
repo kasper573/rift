@@ -678,12 +678,8 @@ fn lake(game: Game, spawner: Value) -> Game {
 }
 
 fn refused(game: Game) -> Vec<&'static str> {
-    let report = game.try_load().err().expect("refused");
-    report
-        .errors
-        .iter()
-        .map(|error| error.problem.rule)
-        .collect()
+    let report = game.refused();
+    testkit::rules(&report)
 }
 
 fn ask(sim: &mut Sim, client: u32, target: Entity) {

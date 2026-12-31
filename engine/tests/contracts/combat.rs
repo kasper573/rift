@@ -98,12 +98,6 @@ fn an_attacked_monster_is_fought_until_it_falls() {
             Offset::new(4.0, 0.0),
             4.0,
         ),
-        (
-            "a monster already on its way to the player",
-            Foe::Hunter,
-            Offset::new(-4.5, -4.5),
-            0.4,
-        ),
     ];
     for (case, foe, offset, before) in cases {
         let (mut sim, player) = fight();

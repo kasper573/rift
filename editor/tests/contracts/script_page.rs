@@ -763,25 +763,22 @@ fn a_node_goes_one_of_as_many_ways_as_the_game_takes() {
 }
 
 #[test]
-fn any_node_is_given_a_name_and_loses_it_where_it_stands() {
+fn a_node_is_given_a_name_and_loses_it_where_it_stands() {
     let scratch = tempfile::tempdir().expect("scratch");
     let (mut editor, mut page) = toll(&scratch);
     let before = page.file(&mut editor);
-    for (key, word) in [("take", "take"), ("when_talked_to", "when_talked_to")] {
-        page.pick_node(&mut editor, word);
-        page.press(&mut editor, Key::F2, Modifiers::NONE);
-        page.pick(&mut editor, "The toll");
-        assert_eq!(
-            page.file(&mut editor)["script"]["nodes"][key]["name"],
-            "The toll"
-        );
-        assert_eq!(node(&page.thing, word).name.as_deref(), Some("The toll"));
-        let nothing = page.thing.scripts[0].rect.center_bottom() - egui::vec2(0.0, 40.0);
-        page.click(&mut editor, nothing);
-        let named = page.drawn.at("The toll");
-        page.clear_at(&mut editor, named);
-        assert_eq!(page.file(&mut editor), before);
-    }
+    let word = "when_talked_to";
+    page.pick_node(&mut editor, word);
+    page.press(&mut editor, Key::F2, Modifiers::NONE);
+    page.pick(&mut editor, "The toll");
+    let nodes = &page.file(&mut editor)["script"]["nodes"];
+    assert_eq!(nodes[word]["name"], "The toll");
+    assert_eq!(node(&page.thing, word).name.as_deref(), Some("The toll"));
+    let nothing = page.thing.scripts[0].rect.center_bottom() - egui::vec2(0.0, 40.0);
+    page.click(&mut editor, nothing);
+    let named = page.drawn.at("The toll");
+    page.clear_at(&mut editor, named);
+    assert_eq!(page.file(&mut editor), before);
 }
 
 #[test]

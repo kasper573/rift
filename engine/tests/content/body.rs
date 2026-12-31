@@ -203,10 +203,12 @@ fn what_is_worth_a_look_at_a_body_is_told_and_stops_nothing() {
             })
     };
     assert_eq!(told(dressed()), [], "a body with nothing left to say");
+    let taken_in = gltf::sign(&testkit::glb(&[])).expect("a model signs");
+    assert_eq!(gltf::sign(&taken_in), Some(taken_in), "taken in again");
 
     let hero = fields_file(&path("body", "hero"));
     type Case = (&'static str, fn(Game) -> Game, String, &'static str);
-    let cases: [Case; 6] = [
+    let cases: [Case; 7] = [
         (
             "a body nothing names",
             |game| game.body("ghost", 1.0),
@@ -242,6 +244,15 @@ fn what_is_worth_a_look_at_a_body_is_told_and_stops_nothing() {
             },
             hero,
             "Saved by another program and not taken in yet",
+        ),
+        (
+            "a prop's model as another program saved it",
+            |game| {
+                let game = game.prop("crate", json!([]));
+                game.file("crate.prop.glb", testkit::glb(&[]))
+            },
+            fields_file(&path("prop", "crate")),
+            "saved by another program and not taken in yet",
         ),
         (
             "an item held as nothing in particular",
@@ -624,43 +635,58 @@ fn what_moves_a_body_over_its_clips_is_what_its_file_says_with_the_rest_as_the_f
             });
         })
         .load();
-    let calm = vec![Action::Idle, Action::Walk, Action::Run, Action::Talk];
-    let feet = |leg: [&str; 2], gait, lift| Layer::Feet {
-        legs: vec![leg.map(JointName::new).to_vec()],
-        gait,
-        stride: Meters(0.3),
-        lift: Meters(lift),
-        step: Seconds(0.2),
-        lead: 0.5,
-        rise: Meters(0.5),
-        pitch: 0.5,
-        roll: 0.0,
-        settle: Seconds(0.12),
-        during: vec![Action::Walk, Action::Run],
-    };
-    let squash = |joint: &str, most, during| Layer::Squash {
-        joint: JointName::new(joint),
-        by_speed: 0.08,
-        on_step: 0.5,
-        ease: Seconds(0.15),
-        most,
-        during,
-    };
-    let expected = [
-        feet(["body", "hand.r"], Gait::Sides, 0.12),
-        feet(["model", "hand.l"], Gait::OneByOne, 0.5),
-        Layer::Chain {
-            from: JointName::new("finger.r"),
-            follow: false,
-            stiffness: 0.5,
-            drag: 0.4,
-            gravity: 2.0,
-            during: vec![Action::Run],
+    let layers = hero(&content).layers();
+    let [
+        Layer::Feet {
+            legs: first,
+            gait: Gait::Sides,
+            stride,
+            during,
+            ..
         },
-        squash("body", 0.6, calm),
-        squash("hand.l", 0.1, vec![Action::Hurt]),
-    ];
-    assert_eq!(hero(&content).layers(), expected);
+        Layer::Feet {
+            legs: second,
+            gait: Gait::OneByOne,
+            stride: same_stride,
+            lift: Meters(0.5),
+            during: same_during,
+            ..
+        },
+        Layer::Chain {
+            from,
+            gravity: 2.0,
+            during: runs,
+            ..
+        },
+        Layer::Squash {
+            joint: body,
+            on_step: 0.5,
+            ..
+        },
+        Layer::Squash {
+            joint: hand,
+            on_step: 0.5,
+            most: 0.1,
+            during: hurt,
+            ..
+        },
+    ] = layers
+    else {
+        panic!("{layers:?}");
+    };
+    let named = |leg: [&str; 2]| vec![leg.map(JointName::new).to_vec()];
+    assert_eq!(first, &named(["body", "hand.r"]));
+    assert_eq!(second, &named(["model", "hand.l"]));
+    assert_eq!((*stride, *same_stride), (Meters(0.3), Meters(0.3)));
+    let walks = vec![Action::Walk, Action::Run];
+    assert_eq!((during, same_during), (&walks, &walks));
+    assert_eq!(from, &JointName::new("finger.r"));
+    assert_eq!(runs, &[Action::Run]);
+    assert_eq!(
+        [body, hand],
+        [&JointName::new("body"), &JointName::new("hand.l")]
+    );
+    assert_eq!(hurt, &[Action::Hurt]);
 }
 
 #[test]

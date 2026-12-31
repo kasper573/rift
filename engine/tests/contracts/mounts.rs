@@ -610,9 +610,7 @@ fn a_warp_keeps_its_rider_mounted_only_where_the_mount_may_be_at_the_spot_it_lea
 #[test]
 fn a_character_saved_where_no_walker_stands_signs_in_where_dying_would_send_them() {
     let content = game().load();
-    let village = content
-        .by_path::<AreaDef>(&path("area", "village"))
-        .expect("the village");
+    let village = testkit::area_id(&content, "village");
     let ashore = Pos::new(8.0, 6.0);
     for (saved, signs_in, case) in [
         (
@@ -739,12 +737,8 @@ fn the_game_answers_where_each_of_its_mounts_goes() {
             ),
         ]
     );
-    let village = content
-        .by_path::<AreaDef>(&path("area", "village"))
-        .expect("the village");
-    let forest = content
-        .by_path::<AreaDef>(&path("area", "forest"))
-        .expect("the forest");
+    let village = testkit::area_id(&content, "village");
+    let forest = testkit::area_id(&content, "forest");
     let goes = |mount: Option<&str>, area, at| -> bool {
         let riding = mount.and_then(|mount| content.by_path::<BodyDef>(&path("body", mount)));
         asked(&content, &ProbeGameQuestion::Walkable { area, riding, at })

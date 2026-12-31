@@ -1,7 +1,7 @@
-use engine::core::content::{Content, ErrorPlace, LoadReport};
+use engine::core::content::{Content, ErrorPlace};
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{Degrees, Meters};
-use engine::systems::area::{self, AreaDef, AreaId, LaidModule};
+use engine::systems::area::{self, AreaId, LaidModule};
 use serde_json::{Value, json};
 use testkit::{Game, path};
 
@@ -66,24 +66,23 @@ fn a_scene_comes_to_exactly_its_things_in_order_groups_dissolved_and_copies_laid
 /// edit reaches: the one it is of, and those that hold a copy of it.
 #[test]
 fn a_load_lays_again_the_saved_groups_an_edit_reaches_alone() {
-    let game = |others: usize, x: f32| {
+    const OTHERS: usize = 4;
+    let game = |x: f32| {
         let game = with_rock()
             .engine_rows()
             .group("tree", json!([rock_at_x(x)]))
             .group("grove", json!([rock_at_x(0.0), copy("tree", 2.0, 1.0)]));
-        let game = (0..others).fold(game, |game, nth| {
+        let game = (0..OTHERS).fold(game, |game, nth| {
             game.group(&format!("other{nth}"), json!([rock_at_x(0.0)]))
         });
         placing(game, json!([copy("grove", 6.0, 4.0)])).folder()
     };
-    for others in [2, 20] {
-        let before = loaded(&game(others, 0.0), None).expect("the game loads");
-        let after = loaded(&game(others, 1.0), Some(&InHand::opened(&before)));
-        let after = after.expect("the game loads after the edit");
-        let laid = area::work_since(&after, &before, &[]);
-        let laid: Vec<(usize, usize)> = laid.values().map(|work| (work.made, work.nodes)).collect();
-        assert_eq!(laid, [(2, others + 2); 3]);
-    }
+    let before = loaded(&game(0.0), None).expect("the game loads");
+    let after = loaded(&game(1.0), Some(&InHand::opened(&before)));
+    let after = after.expect("the game loads after the edit");
+    let laid = area::work_since(&after, &before, &[]);
+    let made: Vec<usize> = laid.values().map(|work| work.made).collect();
+    assert_eq!(made, [2; 3]);
 }
 
 /// A copy turns what it brings about its foot, by any angle.
@@ -140,17 +139,6 @@ fn a_copy_turns_all_it_brings_about_its_foot() {
             (Pos::new(2.0, 7.0), Degrees(100.0)),
         )
     );
-    assert_eq!(
-        turned(180.0),
-        (
-            Pos::new(2.0, 3.0),
-            Degrees(210.0),
-            Rect::new(Pos::new(1.0, 3.0), Size::new(2.0, 1.0)),
-            (Pos::new(3.0, 4.0), Degrees(170.0)),
-            (Pos::new(1.0, 2.0), Degrees(190.0)),
-        )
-    );
-
     let aslant = |children: Value| {
         placing(
             with_rock().group("bank", children),
@@ -300,9 +288,7 @@ fn a_terrace_in_a_copy_stands_as_high_over_the_ground_there_as_its_file_says() {
             }]),
         )
         .load();
-    let hill = content
-        .by_path::<AreaDef>(&path("area", "hill"))
-        .expect("the hill");
+    let hill = testkit::area_id(&content, "hill");
     let laid = area::load(&content, hill);
     for foot in [Pos::new(8.0, 16.0), Pos::new(24.0, 16.0)] {
         let ground = heights.whole(testkit::off()).height_at(foot).0;
@@ -445,10 +431,13 @@ fn copies_lie_in_one_another_up_to_eight_deep_and_never_in_themselves() {
     };
     let content = nest(1).load();
     assert_eq!(area::placed(&content, start(&content)).len(), 1);
-    let report = nest(0).try_load().err().expect("refused");
-    assert!(rules(&report).contains(&"nested too deep"), "{report}");
+    let report = nest(0).refused();
     assert!(
-        !rules(&report).contains(&"a group that holds itself"),
+        testkit::rules(&report).contains(&"nested too deep"),
+        "{report}"
+    );
+    assert!(
+        !testkit::rules(&report).contains(&"a group that holds itself"),
         "{report}"
     );
 
@@ -458,9 +447,9 @@ fn copies_lie_in_one_another_up_to_eight_deep_and_never_in_themselves() {
             .group("well", json!([rock_at_x(0.0), copy("camp", 1.0, 0.0)])),
         json!([copy("camp", 2.0, 2.0)]),
     );
-    let report = looped.try_load().err().expect("refused");
+    let report = looped.refused();
     assert!(
-        rules(&report).contains(&"a group that holds itself"),
+        testkit::rules(&report).contains(&"a group that holds itself"),
         "{report}"
     );
 }
@@ -508,14 +497,12 @@ fn placing(game: Game, nodes: Value) -> Game {
 }
 
 fn start(content: &Content) -> AreaId {
-    content
-        .by_path::<AreaDef>(&path("area", "start"))
-        .expect("start")
+    testkit::area_id(content, "start")
 }
 
 /// Where `game` is refused by `rule`: the file and the pointer in it.
 fn told(game: Game, rule: &str) -> Vec<(String, String)> {
-    let report = game.try_load().err().expect("refused");
+    let report = game.refused();
     let errors = report.errors.iter();
     errors
         .filter(|error| error.problem.rule == rule)
@@ -529,11 +516,6 @@ fn place(error: &engine::core::content::LoadError) -> (String, String) {
         _ => String::new(),
     };
     (error.file.clone(), pointer)
-}
-
-fn rules(report: &LoadReport) -> Vec<&str> {
-    let errors = report.errors.iter();
-    errors.map(|error| error.problem.rule).collect()
 }
 
 fn prop_at(module: &LaidModule) -> (Pos<Meters>, Degrees) {

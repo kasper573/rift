@@ -117,9 +117,7 @@ fn a_map_object_wears_its_title_on_a_plate_only_where_it_asks_for_one() {
             }]),
         )
         .hero("beach", 4.0, 4.0)
-        .try_load()
-        .err()
-        .expect("refused");
+        .refused();
     assert!(
         untitled.to_string().contains("nameplate without a title"),
         "{untitled}"

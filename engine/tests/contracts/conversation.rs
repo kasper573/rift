@@ -112,38 +112,6 @@ fn a_conversation_is_seen_as_its_speakers_kind_is_but_for_a_line_that_says_other
 }
 
 #[test]
-fn whoever_else_says_a_line_turns_to_the_player_while_it_shows() {
-    let mut sim = inn();
-    let player = sim.join(1);
-    let crier = sim.npc("crier");
-    sim.give(player, "gold", 30);
-    let opened = sim.talk(1, "keeper");
-    assert_eq!(action(&sim.world, crier), Action::Idle);
-
-    let conn = sim.conn(1);
-    sim.send(
-        conn,
-        ConversationRequest::Pick {
-            step: opened.step,
-            choice: choice(&sim, &opened, "Buy a round for the room."),
-        },
-    );
-    sim.run(0.5);
-    let round = sim.conversation(1).expect("still talking");
-    let at = position(&sim.world, player).expect("position");
-    assert_eq!(action(&sim.world, crier), Action::Talk);
-    assert!(
-        faces(&sim.world, crier, at),
-        "the crier cheers facing {:?}",
-        facing(&sim.world, crier)
-    );
-
-    sim.send(conn, ConversationRequest::Leave { step: round.step });
-    sim.run(0.5);
-    assert_eq!(action(&sim.world, crier), Action::Idle);
-}
-
-#[test]
 fn talking_walks_into_reach_opens_the_greeting_and_locks_commands() {
     let mut sim = inn();
     let player = sim.join(1);
@@ -240,10 +208,13 @@ fn faces(world: &World, actor: Entity, there: Pos<Meters>) -> bool {
 }
 
 #[test]
-fn a_pick_is_answered_once_and_a_choice_that_costs_too_much_changes_nothing() {
+fn a_pick_is_answered_once_by_whoever_says_the_next_line_and_one_that_costs_too_much_changes_nothing()
+ {
     let mut sim = inn();
     let player = sim.join(1);
+    let crier = sim.npc("crier");
     let opened = sim.talk(1, "keeper");
+    assert_eq!(action(&sim.world, crier), Action::Idle);
     let index = choice(&sim, &opened, "Buy a round for the room.");
     assert!(!opened.choices[index as usize].locked);
 
@@ -281,8 +252,19 @@ fn a_pick_is_answered_once_and_a_choice_that_costs_too_much_changes_nothing() {
     assert_eq!(favour(&sim, player), Recalled::Int(1));
 
     sim.send(conn, round);
-    sim.tick();
+    sim.run(0.5);
     assert_eq!(sim.count(player, "gold"), 20);
+
+    let at = position(&sim.world, player).expect("position");
+    assert_eq!(action(&sim.world, crier), Action::Talk);
+    assert!(
+        faces(&sim.world, crier, at),
+        "the crier cheers facing {:?}",
+        facing(&sim.world, crier)
+    );
+    sim.send(conn, ConversationRequest::Leave { step: now.step });
+    sim.run(0.5);
+    assert_eq!(action(&sim.world, crier), Action::Idle);
 }
 
 /// An answer the line on show doesn't offer does nothing: one that is shown closed, one beyond its

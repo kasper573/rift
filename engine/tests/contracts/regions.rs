@@ -1,4 +1,4 @@
-use engine::core::content::{Content, LoadReport};
+use engine::core::content::Content;
 use engine::core::math::{Pos, Rect, Size};
 use engine::systems::area::{self, AreaDef};
 use engine::systems::region::Whereabouts;
@@ -93,15 +93,15 @@ fn the_loader_refuses_regions_that_do_not_make_a_tree_of_borders() {
         ),
     ];
     for (case, modules, rule) in cases {
-        let report = refused(
+        let report = Game::refused(
             Game::new()
                 .area("land", &Map::open(40, 40), modules)
                 .hero("land", 2.0, 2.0),
         );
         assert!(
-            rules(&report).contains(&rule),
+            testkit::rules(&report).contains(&rule),
             "{case}: {:?}",
-            rules(&report)
+            testkit::rules(&report)
         );
     }
 
@@ -136,7 +136,7 @@ fn the_loader_refuses_regions_that_do_not_make_a_tree_of_borders() {
             house["inside"] = json!({ "area": path("area", "land") });
         });
     assert!(
-        rules(&refused(looped)).contains(&"areas within each other"),
+        testkit::rules(&Game::refused(looped)).contains(&"areas within each other"),
         "areas that lie within each other"
     );
     let unknown = Game::new()
@@ -146,7 +146,7 @@ fn the_loader_refuses_regions_that_do_not_make_a_tree_of_borders() {
             house["inside"] = json!({ "area": path("area", "land"), "place": "Nowhere" });
         });
     assert!(
-        rules(&refused(unknown)).contains(&"unknown place"),
+        testkit::rules(&Game::refused(unknown)).contains(&"unknown place"),
         "a parent region the parent area lacks"
     );
 }
@@ -348,19 +348,4 @@ fn area(content: &Content, name: &str) -> engine::systems::area::AreaId {
 
 fn trail(names: &[&str]) -> Vec<String> {
     names.iter().map(|name| (*name).to_owned()).collect()
-}
-
-fn refused(game: Game) -> LoadReport {
-    match game.try_load() {
-        Ok(_) => panic!("loaded"),
-        Err(report) => report,
-    }
-}
-
-fn rules(report: &LoadReport) -> Vec<&str> {
-    report
-        .errors
-        .iter()
-        .map(|error| error.problem.rule)
-        .collect()
 }

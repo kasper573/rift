@@ -12,7 +12,6 @@ use engine::systems::area::{self, AreaDef};
 use engine::systems::dialogue::{self, Conversation, ConversationRequest};
 use engine::systems::held_ground;
 use engine::systems::interact::{self, InteractRequest};
-use engine::systems::memory::{self, MemoryDef};
 use engine::systems::movement::{self, MoveRequest, MoveSeq, Position, moving, position};
 use engine::systems::player::{self, AreaDrawn, JoinRequest, Welcome, Xp, commands_locked};
 use engine::systems::skill::using::SkillAim;
@@ -212,69 +211,21 @@ fn the_road_halts_you_without_a_pass_opens_with_one_and_is_no_business_of_the_wa
 }
 
 #[test]
-fn the_warden_gives_a_pass_for_a_fish_or_to_friends_of_the_clan_and_the_ferryman_sails_on_it_or_for_gold()
- {
-    {
-        let mut sim = harbour();
-        let player = sim.join(1);
-        sim.give(player, "fish", 1);
+fn a_fare_paid_in_a_talk_is_taken_and_the_payer_sails() {
+    let mut sim = harbour();
+    let player = sim.join(1);
+    sim.give(player, "gold", 25);
 
-        let greeting = sim.talk(1, "warden");
-        assert!(
-            !sim.labels(&greeting)
-                .contains(&"The clan walks with me.".to_owned())
-        );
-        let traded = sim
-            .pick(1, "Would a fish change your mind?")
-            .expect("talking");
-        assert_eq!(sim.lines(&traded), vec!["Fine. Take the pass.".to_owned()]);
-        assert_eq!(sim.count(player, "pass"), 1);
-        assert_eq!(sim.count(player, "fish"), 0);
-        sim.leave(1);
+    let ferry = sim.talk(1, "ferryman");
+    let labels = sim.labels(&ferry);
+    assert!(!labels.contains(&"The warden gave me this pass.".to_owned()));
+    sim.pick(1, "Sail to the forest.");
 
-        let ferry = sim.talk(1, "ferryman");
-        assert!(!sim.locked(&ferry, "The warden gave me this pass."));
-        sim.pick(1, "The warden gave me this pass.");
-        let crossing = *sim
-            .world
-            .get::<Crossing>(player)
-            .expect("sailing for the forest");
-        assert_eq!(crossing.dest_area, sim.id::<AreaDef>("forest"));
-        assert_eq!(sim.count(player, "pass"), 1);
-    }
-    {
-        let mut sim = harbour();
-        let player = sim.join(1);
-        let sided = sim.id::<MemoryDef>("sided");
-        memory::set(
-            &mut sim.world,
-            player,
-            sided,
-            engine::core::script::Value::Bool(true),
-        );
-
-        sim.talk(1, "warden");
-        let passed = sim.pick(1, "The clan walks with me.").expect("talking");
-        assert_eq!(sim.lines(&passed), vec!["Then go.".to_owned()]);
-        assert_eq!(sim.count(player, "pass"), 1);
-    }
-    {
-        let mut sim = harbour();
-        let player = sim.join(1);
-        sim.give(player, "gold", 25);
-
-        let ferry = sim.talk(1, "ferryman");
-        assert!(
-            !sim.labels(&ferry)
-                .contains(&"The warden gave me this pass.".to_owned())
-        );
-        sim.pick(1, "Sail to the forest.");
-
-        assert_eq!(sim.count(player, "gold"), 5);
-        assert!(sim.world.get::<Crossing>(player).is_some());
-        let sails = sim.spoken(sails());
-        assert!(sim.told(1).contains(&sails));
-    }
+    assert_eq!(sim.count(player, "gold"), 5);
+    let crossing = *sim.world.get::<Crossing>(player).expect("sailing");
+    assert_eq!(crossing.dest_area, sim.id::<AreaDef>("forest"));
+    let sails = sim.spoken(sails());
+    assert!(sim.told(1).contains(&sails));
 }
 
 fn sails() -> Value {

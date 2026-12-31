@@ -127,9 +127,7 @@ fn a_liquid_is_heard_from_its_nearest_shore_and_a_prop_from_where_it_stands() {
         })
         .hero("meadow", 4.0, 20.0)
         .load();
-    let meadow = content
-        .by_path::<AreaDef>(&path("area", "meadow"))
-        .expect("the meadow");
+    let meadow = testkit::area_id(&content, "meadow");
     let area = area::load(&content, meadow);
     let hearing = content.built::<GameSettings>().hearing;
     let heard = |at: Pos<Meters>, source: SoundSource| -> Option<(String, f32, f32)> {
@@ -225,9 +223,7 @@ fn sounds_give_way_on_a_layer_to_those_of_their_own_kind_alone() {
         .tiles("wilds", area::PAINT, &paint)
         .hero("wilds", 4.0, 20.0)
         .load();
-    let wilds = content
-        .by_path::<AreaDef>(&path("area", "wilds"))
-        .expect("the wilds");
+    let wilds = testkit::area_id(&content, "wilds");
     let area = area::load(&content, wilds);
     let hearing = content.built::<GameSettings>().hearing;
     let at = Pos::new(50.0, 20.0);

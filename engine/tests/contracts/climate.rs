@@ -11,7 +11,7 @@ use engine::systems::area::rain::{rain_at, snow_share};
 use engine::systems::area::stages;
 use engine::systems::area::weather::Lightning;
 use engine::systems::area::{
-    self, AreaDef, ClimateRegion, RAIN, RegionClimate, WARMTH, Weather, WeatherDef, WeatherRegion,
+    self, ClimateRegion, RAIN, RegionClimate, WARMTH, Weather, WeatherDef, WeatherRegion,
 };
 use serde_json::json;
 use testkit::{Declared, Game, Map, path};
@@ -232,12 +232,7 @@ fn the_warmth_of_the_air_decides_where_snow_falls_and_which_spells_a_region_gets
             }),
         )
         .load();
-    let fells = area::load(
-        &content,
-        content
-            .by_path::<AreaDef>(&path("area", "fells"))
-            .expect("the fells"),
-    );
+    let fells = area::load(&content, testkit::area_id(&content, "fells"));
     let on = fells.whole(testkit::off());
     let (west, middle, east) = (
         Pos::new(64.0, 64.0),
@@ -297,12 +292,7 @@ fn rain_falls_only_from_cloud_that_holds_water_carried_downwind_as_hard_as_the_s
             ),
         )
         .load();
-    let vale = area::load(
-        &content,
-        content
-            .by_path::<AreaDef>(&path("area", "vale"))
-            .expect("the vale"),
-    );
+    let vale = area::load(&content, testkit::area_id(&content, "vale"));
     let mut world = World::new();
     world.init_resource::<Assets<Image>>();
     let mut sheet = CloudSheet::new(&mut world, testkit::look().clouds);

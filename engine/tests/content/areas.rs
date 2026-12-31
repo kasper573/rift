@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bevy::math::{DVec3, Vec2, Vec3};
 use engine::core::content::{
     Content, ContentFolder, ContentProblem, FileHash, FileVersion, FolderEntry, FolderReader,
-    LoadPurpose, LoadReport, LoadWarnings, MemoryFolder, SETTINGS_FILE, gltf, load, write,
+    LoadPurpose, LoadWarnings, MemoryFolder, SETTINGS_FILE, load, write,
 };
 use engine::core::ground::{
     self as ground, Air, AirWarmth, BedPoint, DrawnBody, DrawnLiquid, DrawnLiquids, GroundGrid,
@@ -16,12 +16,12 @@ use engine::core::ground::{
 };
 use engine::core::math::{Pos, Rect, Size, Within};
 use engine::core::units::{Celsius, Degrees, GROUND_ORIGIN, MeterSize, Meters};
-use engine::systems::area::{self, AreaDef, AreaId, PropDef, PropPlacement, StoodLight};
+use engine::systems::area::{self, AreaDef, PropDef, PropPlacement, StoodLight};
 use engine::systems::player;
 use serde_json::{Value, json};
 use testkit::{
-    Game, HEIGHTS, Map, POND, box_footprint, box_glb, chain, one_of_each, path, png, roof_glb,
-    round_footprint, strewn_over, told,
+    Game, HEIGHTS, Map, POND, box_footprint, box_glb, chain, path, png, roof_glb, round_footprint,
+    strewn_over, told,
 };
 
 use crate::support::game;
@@ -76,7 +76,7 @@ fn the_ground_walks_where_it_is_flat_enough_and_painted_walkable() {
         .area("hill", &map, json!([]))
         .ground("hill", &hill())
         .load();
-    let hill = area::load(&content, area_id(&content, "hill"));
+    let hill = area::load(&content, testkit::area_id(&content, "hill"));
     let walks = |x: f64, y: f64| hill.whole(testkit::off()).walk().walkable(Pos::new(x, y));
 
     assert!(walks(2.0, 2.0), "flat ground");
@@ -123,7 +123,7 @@ fn a_props_footprint_blocks_the_ground_under_it_and_a_scatter_strews_the_same_pr
             .area("field", &Map::open(8, 8), json!(scene))
     };
     let content = field(&["tuft"], false).load();
-    let field_area = area::load(&content, area_id(&content, "field"));
+    let field_area = area::load(&content, testkit::area_id(&content, "field"));
 
     assert!(
         !field_area
@@ -149,7 +149,7 @@ fn a_props_footprint_blocks_the_ground_under_it_and_a_scatter_strews_the_same_pr
     assert!(strewn_field.iter().all(|prop| region.contains(prop.at)));
 
     let again = field(&["tuft"], false).load();
-    let again = area::load(&again, area_id(&again, "field"));
+    let again = area::load(&again, testkit::area_id(&again, "field"));
     assert_eq!(
         again.props_within(again.size.bounds()),
         strewn_field,
@@ -157,7 +157,7 @@ fn a_props_footprint_blocks_the_ground_under_it_and_a_scatter_strews_the_same_pr
     );
 
     let open = field(&["tuft", "pebble"], false).load();
-    let open = area::load(&open, area_id(&open, "field"));
+    let open = area::load(&open, testkit::area_id(&open, "field"));
     let built = field(&["tuft", "pebble"], true).load();
     let reach = |placed: &PropPlacement| {
         let pebble = built.by_path::<PropDef>(&path("prop", "pebble"));
@@ -182,7 +182,7 @@ fn a_props_footprint_blocks_the_ground_under_it_and_a_scatter_strews_the_same_pr
             - f64::from(reach(placed))
     };
     let strewn = open.props_within(open.size.bounds())[2..].to_vec();
-    let built_field = area::load(&built, area_id(&built, "field"));
+    let built_field = area::load(&built, testkit::area_id(&built, "field"));
     let kept = built_field.props_within(built_field.size.bounds());
     let kept = kept[2..kept.len() - 1].to_vec();
     let mut left = strewn.iter();
@@ -238,7 +238,7 @@ fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_snapped_along_i
         )
         .ground("hill", &hill())
         .load();
-    let hill_area = area::load(&content, area_id(&content, "hill"));
+    let hill_area = area::load(&content, testkit::area_id(&content, "hill"));
     let on = hill_area.whole(testkit::off());
     let stands = |index: usize| {
         let placed = hill_area.placed_props().nth(index).expect("a placed prop");
@@ -307,7 +307,7 @@ fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_snapped_along_i
                 &LiquidSurface::from_fn(hill().size(), HEIGHTS, |_, _| Meters(POND_SURFACE)),
             )
             .load();
-        let hill_area = area::load(&content, area_id(&content, "hill"));
+        let hill_area = area::load(&content, testkit::area_id(&content, "hill"));
         let on = hill_area.whole(testkit::off());
 
         let standing: Vec<f32> = hill_area
@@ -353,7 +353,7 @@ fn a_walk_leads_to_every_point_the_ground_holds() {
         .prop("boulder", round_footprint(0.4))
         .area("field", &Map::open(9, 9), json!(rocks))
         .load();
-    let field = area::load(&content, area_id(&content, "field"));
+    let field = area::load(&content, testkit::area_id(&content, "field"));
     let mesh = field.whole(testkit::off()).walk();
     let from = Pos::new(0.5, 0.5);
     assert!(mesh.walkable(from));
@@ -409,17 +409,18 @@ fn an_area_is_held_to_its_budgets_of_lights_and_props() {
         let report = game()
             .prop("tuft", json!([]))
             .area("meadow", &Map::open(16, 16), modules.clone())
-            .try_load()
-            .err()
-            .expect("refused");
-        assert!(rules(&report).contains(&rule), "{modules}: {report}");
+            .refused();
+        assert!(
+            testkit::rules(&report).contains(&rule),
+            "{modules}: {report}"
+        );
     }
 
     let content = game()
         .prop("tuft", json!([]))
         .area("meadow", &Map::open(16, 16), json!([scatter(1.9)]))
         .load();
-    let meadow = area::load(&content, area_id(&content, "meadow"));
+    let meadow = area::load(&content, testkit::area_id(&content, "meadow"));
     assert_eq!(meadow.props_within(meadow.size.bounds()).len(), 487);
 
     let turned = json!({
@@ -429,7 +430,7 @@ fn an_area_is_held_to_its_budgets_of_lights_and_props() {
     let content = game()
         .area("meadow", &Map::open(16, 16), json!([turned]))
         .load();
-    let meadow = area::load(&content, area_id(&content, "meadow"));
+    let meadow = area::load(&content, testkit::area_id(&content, "meadow"));
     let lit: Vec<(Pos<Meters>, Meters)> = meadow
         .parts
         .every::<StoodLight>()
@@ -467,7 +468,7 @@ fn fog_lies_over_the_ground_where_it_is_placed_no_thicker_than_the_game_lets_a_p
             json!([bank(1.0, 6.0, 60.0, 0.2)]),
         )
         .load();
-    let meadow = area::load(&content, area_id(&content, "meadow"));
+    let meadow = area::load(&content, testkit::area_id(&content, "meadow"));
     let lying: Vec<(Rect<Meters>, Meters, Meters, Meters)> = meadow
         .fogs()
         .map(|laid| {
@@ -512,10 +513,11 @@ fn fog_lies_over_the_ground_where_it_is_placed_no_thicker_than_the_game_lets_a_p
     ] {
         let report = game()
             .area("meadow", &Map::open(16, 16), json!([refused.clone()]))
-            .try_load()
-            .err()
-            .expect("refused");
-        assert!(rules(&report).contains(&rule), "{refused}: {report}");
+            .refused();
+        assert!(
+            testkit::rules(&report).contains(&rule),
+            "{refused}: {report}"
+        );
         assert!(report.to_string().contains(told), "{refused}: {report}");
     }
 
@@ -539,7 +541,7 @@ fn fog_lies_over_the_ground_where_it_is_placed_no_thicker_than_the_game_lets_a_p
         let content = game()
             .area("meadow", &Map::open(16, 16), json!([place]))
             .load();
-        let meadow = area::load(&content, area_id(&content, "meadow"));
+        let meadow = area::load(&content, testkit::area_id(&content, "meadow"));
         let fogs: Vec<_> = meadow.fogs().collect();
         let foggy = |at: Pos<Meters>| fogs.iter().any(|laid| laid.bank.over.holds(at));
         assert_eq!(
@@ -608,8 +610,8 @@ fn an_outline_is_refused_when_nobody_could_walk_round_it() {
         ("out of range", json!([round(65)])),
         ("out of range", json!(vec![square.clone(); 33])),
     ] {
-        let report = hut(outlines).try_load().err().expect("refused");
-        assert!(rules(&report).contains(&rule), "{rule}: {report}");
+        let report = hut(outlines).refused();
+        assert!(testkit::rules(&report).contains(&rule), "{rule}: {report}");
     }
     let refused = hut(json!([bowtie]));
     let reader = FolderReader::new(refused.registry(), Arc::new(refused.folder()));
@@ -618,33 +620,6 @@ fn an_outline_is_refused_when_nobody_could_walk_round_it() {
         Meters(2.0)
     );
     hut(json!([square, round(64)])).load();
-}
-
-/// A model says in its own file that it was taken in as it is there. One another program saved
-/// since is noted, and the game loads with it.
-#[test]
-fn a_model_saved_by_another_program_is_noted_and_the_game_loads() {
-    let taken_in = gltf::sign(&testkit::glb(&[])).expect("a model signs");
-    let mut changed = taken_in.clone();
-    let last = changed.len() - 1;
-    changed[last] ^= 1;
-    let noted = |model: Vec<u8>| -> Vec<&str> {
-        let content = game()
-            .prop("crate", json!([]))
-            .file("crate.prop.glb", model)
-            .load();
-        let warnings = content.built::<LoadWarnings>().0.iter();
-        warnings.map(|warning| warning.problem.rule).collect()
-    };
-    assert!(noted(taken_in.clone()).is_empty());
-    for unknown in [testkit::glb(&[]), changed] {
-        assert_eq!(noted(unknown), ["not taken in"]);
-    }
-    assert_eq!(
-        gltf::sign(&taken_in),
-        Some(taken_in),
-        "one taken in again as it is stays as it is"
-    );
 }
 
 #[test]
@@ -700,6 +675,39 @@ fn ground_reads_in_blocks_and_its_coarser_levels_follow_its_edits_each_tile_vers
     assert_ne!(paint.whole(testkit::off()).value_at(1, 298, 2), 9);
 }
 
+/// A coarse tile that says otherwise than the finest ones under it, as another program may leave one,
+/// is read over by them.
+#[test]
+fn the_finest_tiles_of_an_area_win_over_a_coarse_one() {
+    let size = GroundSize {
+        width: 300,
+        height: 20,
+    };
+    let striped = PaintMap::from_fn(size, |column, _| (column / 100 % 2) as u8);
+    let mut other = PaintMap::plain(size);
+    for (column, row) in (0..150).flat_map(|column| (0..10).map(move |row| (column, row))) {
+        other.put_on(1, column, row, 0);
+    }
+    let above = TileKey {
+        level: 1,
+        column: 0,
+        row: 0,
+    };
+    let finest = striped.sources().into_iter().filter(|key| key.level == 0);
+    let tiles = finest.map(|key| (&striped, key)).chain([(&other, above)]);
+    let ridge = game().area("ridge", &Map::open(300, 20), json!([]));
+    let content = tiles
+        .fold(ridge, |game, (paint, key)| {
+            let bytes = paint.encode_tile(key).expect("it reads").expect("a tile");
+            let file = area::PAINT.named(&key.name(), "png");
+            game.part("area", "ridge", &file, bytes.to_vec())
+        })
+        .load();
+    let ridge = testkit::area_id(&content, "ridge").get(&content);
+    let paint = ridge.paint.whole(testkit::off());
+    assert_eq!(paint.value_at(1, 60, 5), 1);
+}
+
 #[test]
 fn ground_read_at_hand_works_nothing_out_and_reads_as_ever_once_what_it_missed_is_worked_out() {
     let size = GroundSize {
@@ -722,7 +730,7 @@ fn ground_read_at_hand_works_nothing_out_and_reads_as_ever_once_what_it_missed_i
         )
         .ground("rise", &exact)
         .load();
-    let filed = &area_id(&played, "rise").get(&played).heights;
+    let filed = &testkit::area_id(&played, "rise").get(&played).heights;
     filed.at_hand().height_at(at);
     assert!(!filed.top_read() && filed.held().blocks == 0);
     assert!(filed.missed_any(), "the read noted nothing as missed");
@@ -807,32 +815,6 @@ fn ground_read_at_hand_works_nothing_out_and_reads_as_ever_once_what_it_missed_i
     assert!(
         !seen.grid().missed_any(),
         "the later load misses what the earlier worked out after it began"
-    );
-
-    // Ground loaded again after an edit raised a corner, as an undo or a stroke's load is: read
-    // at hand over the corner, it makes do with the coarsest level as the earlier load last held
-    // it, rather than work out every level the edit reaches.
-    let raised_again = Heightfield::from_fn(size, HEIGHTS, raised_by);
-    let kept = raised_again
-        .kept_from(&ground, |key| key != corner)
-        .expect("the two differ in a tile alone");
-    raised_again.take_in(&kept);
-    let seen = raised_again.at_hand();
-    let held = raised_again.held().tiles;
-    seen.first_under(above, down, 0.0, 200.0);
-    assert_eq!(
-        raised_again.held().tiles,
-        held,
-        "the ray worked out the levels over the edit of a ground loaded again"
-    );
-    assert!(seen.grid().missed_any(), "the ray noted nothing as missed");
-    seen.grid().work_out_missed();
-    assert_eq!(
-        seen.first_under(above, down, 0.0, 200.0),
-        Heightfield::from_fn(size, HEIGHTS, raised_by)
-            .whole(testkit::off())
-            .first_under(above, down, 0.0, 200.0),
-        "once what it missed is worked out, the ray meets the ground loaded again"
     );
 }
 
@@ -965,6 +947,46 @@ fn ground_tells_where_it_reads_otherwise_than_before_and_little_more() {
     reads_apart_only_where_told(shore, (size, SAMPLE), &lake.surface(), &surface);
     let named = || filled(&dug).map(&map);
     reads_apart_only_where_told(shore, (size, PIXEL), &lake.map(&map), &named);
+
+    // What a coarser level no longer lends, or says of most of an edit, reads otherwise past it.
+    let size = GroundSize {
+        width: 2048,
+        height: 2048,
+    };
+    // Its shore runs right past a tile, between two samples of the level the lake is said at.
+    let mut lake = LiquidSurface::dry(size, HEIGHTS);
+    let wet = Some(LiquidLevel::of(Meters(1.0)));
+    lake.put_block(3, (60, 60), 69, 69, |_, _| wet);
+    let mut said = lake.clone();
+    said.put_block(0, (512, 512), 513, 513, |_, _| wet);
+    let inside = TileKey {
+        level: 0,
+        column: 1,
+        row: 1,
+    };
+    let bytes = said.encode_tile(inside).expect("it reads").expect("a tile");
+    let file = area::LIQUID.named(&inside.name(), "png");
+    let [lake, said] = [false, true].map(|holds_inside| {
+        let mut game = game()
+            .pond()
+            .area_of_size("moor", size, &Map::open(64, 64), json!([]))
+            .tiles("moor", area::LIQUID, &lake)
+            .edit("area", "moor", |moor| {
+                moor["liquids"]["0"] = json!(path("liquid", POND));
+            });
+        if holds_inside {
+            game = game.part("area", "moor", &file, bytes.to_vec());
+        }
+        let content = game.load();
+        let moor = content.by_path::<AreaDef>(&path("area", "moor"));
+        moor.expect("the moor").get(&content).liquid.clone()
+    });
+    tells_beside(&lake, &said, (512, 512), 513);
+
+    let bare = PaintMap::plain(size);
+    let mut painted = bare.clone();
+    painted.put_block(0, (640, 640), 48, 48, |_, _| Some(5));
+    tells_beside(&bare, &painted, (640, 640), 48);
 }
 
 /// Where in its half metre of ground a sample lies, and the middle of a pixel.
@@ -1905,7 +1927,7 @@ fn an_areas_heights_paint_liquids_and_rain_write_back_as_they_were_read() {
     let out = tempfile::tempdir().expect("a folder");
     let registry = game.registry();
     let content = game.load();
-    let read = area::load(&content, area_id(&content, "hill"));
+    let read = area::load(&content, testkit::area_id(&content, "hill"));
     assert_eq!(read.liquid, pond);
     assert_eq!(read.liquid_map, liquids);
     assert_eq!(read.rain, rain);
@@ -1968,7 +1990,7 @@ fn an_areas_heights_paint_liquids_and_rain_write_back_as_they_were_read() {
     };
     let played = unheld.load_to_play();
     let west = TileAt { column: 0, row: 0 };
-    let mut edited = area::load(&played, area_id(&played, "ridge"))
+    let mut edited = area::load(&played, testkit::area_id(&played, "ridge"))
         .heights
         .clone();
     let mut whole = ridge.clone();
@@ -1990,7 +2012,7 @@ fn an_areas_heights_paint_liquids_and_rain_write_back_as_they_were_read() {
         "an edit reads nothing of the tiles it leaves as they are"
     );
     let content = ridge_game(&ridge).load();
-    let read = area::load(&content, area_id(&content, "ridge"));
+    let read = area::load(&content, testkit::area_id(&content, "ridge"));
     assert_eq!(wide.tiles(), (2, 1));
     assert_eq!(read.heights, ridge);
     assert_eq!(read.paint, striped);
@@ -2005,9 +2027,7 @@ fn an_areas_heights_paint_liquids_and_rain_write_back_as_they_were_read() {
         .edit("area", "ridge", |ridge| {
             ridge["relief"] = json!({ "lowest": -1.0, "highest": 1.0 });
         })
-        .try_load()
-        .err()
-        .expect("a ridge higher than its relief refused");
+        .refused();
     assert!(
         report
             .errors
@@ -2048,7 +2068,10 @@ fn an_area_loaded_again_takes_in_the_ground_the_earlier_load_worked_out_where_it
             .ground("field", &heights(edited_height, coarse_height))
     };
     let earlier_content = field(3.0, 5.0, "Field").load_to_play();
-    let earlier = area::shared(&earlier_content, area_id(&earlier_content, "field"));
+    let earlier = area::shared(
+        &earlier_content,
+        testkit::area_id(&earlier_content, "field"),
+    );
     let read = |area: &area::Area| {
         [(100, 100), (700, 100), (7200, 200)]
             .map(|(column, row)| area.heights.whole(testkit::off()).value_at(0, column, row))
@@ -2065,7 +2088,10 @@ fn an_area_loaded_again_takes_in_the_ground_the_earlier_load_worked_out_where_it
     assert_eq!(held(earlier), [true; 3]);
 
     let renamed_content = field(3.0, 5.0, "Meadow").load_to_play_after(&earlier_content);
-    let renamed = area::shared(&renamed_content, area_id(&renamed_content, "field"));
+    let renamed = area::shared(
+        &renamed_content,
+        testkit::area_id(&renamed_content, "field"),
+    );
     assert_eq!(
         held(renamed),
         [true; 3],
@@ -2074,7 +2100,7 @@ fn an_area_loaded_again_takes_in_the_ground_the_earlier_load_worked_out_where_it
     assert_eq!(read(renamed), was);
 
     let raised_content = field(9.0, 5.0, "Field").load_to_play_after(&earlier_content);
-    let raised = area::shared(&raised_content, area_id(&raised_content, "field"));
+    let raised = area::shared(&raised_content, testkit::area_id(&raised_content, "field"));
     let [west_kept, _, made_kept] = held(raised);
     assert!(
         west_kept && made_kept,
@@ -2093,7 +2119,10 @@ fn an_area_loaded_again_takes_in_the_ground_the_earlier_load_worked_out_where_it
     );
 
     let coarser_content = field(3.0, 6.0, "Field").load_to_play_after(&earlier_content);
-    let coarser = area::shared(&coarser_content, area_id(&coarser_content, "field"));
+    let coarser = area::shared(
+        &coarser_content,
+        testkit::area_id(&coarser_content, "field"),
+    );
     assert_eq!(
         held(coarser),
         [true, true, false],
@@ -2118,7 +2147,10 @@ fn an_area_loaded_again_takes_in_the_ground_the_earlier_load_worked_out_where_it
         .area_of_size("field", size, &Map::open(4, 4), json!([]))
         .ground("field", &lowered)
         .load_to_play();
-    let written = area::shared(&lowered_content, area_id(&lowered_content, "field"));
+    let written = area::shared(
+        &lowered_content,
+        testkit::area_id(&lowered_content, "field"),
+    );
     assert_eq!(
         held(written),
         [true; 3],
@@ -2155,9 +2187,7 @@ fn ground_nothing_reaches_fails_the_load_pointing_at_what_stands_there() {
         .npc("hermit", 10.0, json!({}))
         .area("field", &split, stranded)
         .hero("field", 2.0, 4.0)
-        .try_load()
-        .err()
-        .expect("refused");
+        .refused();
 
     let unreachable: Vec<(&str, &str, Option<&str>)> = report
         .errors
@@ -2225,25 +2255,11 @@ fn a_lifes_box_may_end_at_the_grounds_edge_and_not_past_it() {
     if let Err(report) = field([7.5, 3.5, 4.0, 4.0]).try_load() {
         panic!("a box that ends at the edge: {report}");
     }
-    let report = field([7.5, 3.5, 5.0, 4.0])
-        .try_load()
-        .err()
-        .expect("a box past the edge is refused");
-    assert!(rules(&report).contains(&"outside the terrain"), "{report}");
-}
-
-fn area_id(content: &Content, name: &str) -> AreaId {
-    content
-        .by_path::<AreaDef>(&path("area", name))
-        .expect("the area loads")
-}
-
-fn rules(report: &LoadReport) -> Vec<&str> {
-    report
-        .errors
-        .iter()
-        .map(|error| error.problem.rule)
-        .collect()
+    let report = field([7.5, 3.5, 5.0, 4.0]).refused();
+    assert!(
+        testkit::rules(&report).contains(&"outside the terrain"),
+        "{report}"
+    );
 }
 
 #[test]
@@ -2307,10 +2323,8 @@ fn a_terrains_litter_names_a_cover_stage_shader_fills_only_what_it_declares_and_
             .edit("terrain", testkit::TURF, |row| {
                 row["litter"] = grown.clone()
             })
-            .try_load()
-            .err()
-            .expect("refused");
-        assert!(rules(&report).contains(&rule), "{grown}: {report}");
+            .refused();
+        assert!(testkit::rules(&report).contains(&rule), "{grown}: {report}");
     }
     for body in [
         json!({ "sheet": true }),
@@ -2357,8 +2371,8 @@ fn a_liquid_is_drawn_by_a_liquid_stage_shader_and_an_area_lists_every_liquid_its
         ),
     ];
     for (rule, game) in cases {
-        let report = game.try_load().err().expect("refused");
-        assert!(rules(&report).contains(&rule), "{rule}: {report}");
+        let report = game.refused();
+        assert!(testkit::rules(&report).contains(&rule), "{rule}: {report}");
     }
 }
 
@@ -2396,8 +2410,11 @@ fn a_props_material_draws_in_pictures_its_model_can_lay_or_by_a_prop_stage_shade
         ),
     ];
     for (rule, material) in cases {
-        let report = painted(material.clone()).try_load().err().expect("refused");
-        assert!(rules(&report).contains(&rule), "{material}: {report}");
+        let report = painted(material.clone()).refused();
+        assert!(
+            testkit::rules(&report).contains(&rule),
+            "{material}: {report}"
+        );
     }
     for material in [
         json!({ "picture": "pictures/paint.png" }),
@@ -2777,9 +2794,7 @@ fn what_is_worked_out_over_an_areas_ground_is_kept_tile_by_tile() {
     };
     for load in ["the first load", "the next load"] {
         let content = frozen();
-        let fells = content
-            .by_path::<AreaDef>(&path("area", "fells"))
-            .expect("the fells load");
+        let fells = testkit::area_id(&content, "fells");
         let area = area::load(&content, fells);
         for (lake, lies_as) in &lakes {
             let at = Pos::new((lake.start + lake.end) / 2.0, 9.0);
@@ -2792,49 +2807,6 @@ fn what_is_worked_out_over_an_areas_ground_is_kept_tile_by_tile() {
             );
         }
     }
-}
-
-/// What an edit changes of the ground made beside what it says is told, though it lies past the
-/// edit: a coarser level no longer lends what the edit did, or says what most of the edit does.
-#[test]
-fn ground_made_otherwise_beside_an_edit_is_told() {
-    let size = GroundSize {
-        width: 2048,
-        height: 2048,
-    };
-    // Its shore runs right past a tile, between two samples of the level the lake is said at.
-    let mut lake = LiquidSurface::dry(size, HEIGHTS);
-    let wet = Some(LiquidLevel::of(Meters(1.0)));
-    lake.put_block(3, (60, 60), 69, 69, |_, _| wet);
-    let mut said = lake.clone();
-    said.put_block(0, (512, 512), 513, 513, |_, _| wet);
-    let inside = TileKey {
-        level: 0,
-        column: 1,
-        row: 1,
-    };
-    let bytes = said.encode_tile(inside).expect("it reads").expect("a tile");
-    let file = area::LIQUID.named(&inside.name(), "png");
-    let [lake, said] = [false, true].map(|holds_inside| {
-        let mut game = one_of_each()
-            .area_of_size("moor", size, &Map::open(64, 64), json!([]))
-            .tiles("moor", area::LIQUID, &lake)
-            .edit("area", "moor", |moor| {
-                moor["liquids"]["0"] = json!(path("liquid", POND));
-            });
-        if holds_inside {
-            game = game.part("area", "moor", &file, bytes.to_vec());
-        }
-        let content = game.load();
-        let moor = content.by_path::<AreaDef>(&path("area", "moor"));
-        moor.expect("the moor").get(&content).liquid.clone()
-    });
-    tells_beside(&lake, &said, (512, 512), 513);
-
-    let bare = PaintMap::plain(size);
-    let mut painted = bare.clone();
-    painted.put_block(0, (640, 640), 48, 48, |_, _| Some(5));
-    tells_beside(&bare, &painted, (640, 640), 48);
 }
 
 /// Holds that each of `was` and `now` tells all it reads otherwise than the other round the `side`

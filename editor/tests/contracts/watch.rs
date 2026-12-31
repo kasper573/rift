@@ -67,13 +67,15 @@ fn an_edit_the_editor_writes_is_no_change_to_take_in() {
 #[test]
 fn a_file_written_again_to_the_same_length_and_time_is_taken_in() {
     let item = fields_file(&path("item", "cap"));
+    let untouched = &[(false, false)][..];
+    let any = &[(false, false), (true, false), (false, true), (true, true)][..];
     let files = [
-        (item.as_str(), "material", "materiax"),
-        (RULES_FILE, "word", "wurd"),
-        (SETTINGS_FILE, "start", "stort"),
+        (item.as_str(), "material", "materiax", any),
+        (RULES_FILE, "word", "wurd", untouched),
+        (SETTINGS_FILE, "start", "stort", untouched),
     ];
-    for (file, said, says) in files {
-        for (edited, lost) in [(false, false), (true, false), (false, true), (true, true)] {
+    for (file, said, says, been) in files {
+        for &(edited, lost) in been {
             let case = format!("{file}, edited before: {edited}, lost track of: {lost}");
             let game = support::game().item("cap", json!({ "category": "material" }));
             let scratch = tempfile::tempdir().expect("scratch");

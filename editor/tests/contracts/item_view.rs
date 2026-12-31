@@ -190,25 +190,13 @@ fn a_boost_says_what_it_makes_of_yours_in_points_or_percent() {
     assert!(boost.get("share").is_none(), "{boost}");
     assert_ne!(boost["by"], stated, "a share is a hundredth of it");
     assert_eq!(typed(&page).as_deref(), Some("2 * damage(user)"), "{boost}");
-}
-
-/// What lasts while a thing is had is a list of its own: a row added to it stands open, a boost
-/// until it is made one of another kind.
-#[test]
-fn a_row_added_to_what_lasts_stands_open_and_becomes_the_kind_picked_in_it() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let boosts = json!([{ "boost": { "stat": "damage", "by": 4 } }]);
-    let game = support::game().equipment("blade", json!({ "while_active": boosts }));
-    let mut editor = support::open(game, &scratch);
-    let mut page = Page::of(&mut editor, "item", "blade");
 
     page.add_to(&mut editor, "/while_active");
     page.click_on(&mut editor, "Boost a stat");
     let resist = page.drawn.choice("Resist damage");
     page.click(&mut editor, resist);
     page.type_in(&mut editor, "/while_active/1/resist/by", "25");
-
     let rows = page.file(&mut editor)["while_active"].clone();
-    assert_eq!(rows[0], boosts[0], "{rows}");
+    assert_eq!(rows[0]["boost"], boost, "{rows}");
     assert_eq!(rows[1]["resist"]["by"], json!(0.25), "{rows}");
 }

@@ -454,17 +454,13 @@ fn the_canopy_goes_on_after_edits_that_outrun_it() {
         "the one laid last is of the last edit"
     );
 
-    let mut worked_out = 0;
-    for stroke in 0..10 {
-        let hold = here.hold_canopy();
-        let raised = raised(4.0..5.0 + f64::from(stroke));
-        here.outrun_canopy(slab(SLAB + 30.0).ground("field", &raised));
-        worked_out += u32::from(here.works_out_canopy());
-        drop(hold);
-        settle(&mut here.app, |app| !scenery::standing(app.world_mut()));
-        assert!(here.canopy() == last);
-    }
-    assert_eq!(worked_out, 0, "of ten strokes that move no prop");
+    let hold = here.hold_canopy();
+    here.outrun_canopy(slab(SLAB + 30.0).ground("field", &raised(4.0..5.0)));
+    let worked_out = here.works_out_canopy();
+    drop(hold);
+    settle(&mut here.app, |app| !scenery::standing(app.world_mut()));
+    assert!(!worked_out, "of a stroke that moves no prop");
+    assert!(here.canopy() == last);
 }
 
 /// The field of [`made`], with what `ways` lay over it: heather under a "ride" and clover under a

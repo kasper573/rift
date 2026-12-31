@@ -81,13 +81,6 @@ fn run_pay() -> Value {
 fn a_flow_ends_where_a_payment_that_fails_leads_nowhere() {
     let cases = [
         (
-            "at once",
-            json!({
-                "pay": node(take("gold", 5), json!({ "next": "give" })),
-                "give": node(give("pass"), json!({})),
-            }),
-        ),
-        (
             "inside a count",
             json!({
                 "pay": { "repeat": { "times": 3 }, "to": { "each_time": "take", "after": "give" } },

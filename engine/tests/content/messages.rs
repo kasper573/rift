@@ -25,12 +25,6 @@ fn the_catalog_holds_each_message_to_icu_and_to_the_arguments_it_takes() {
             rule: "unknown argument",
         },
         Case {
-            what: "an argument to a message that takes none",
-            pointer: "/time/ending",
-            set: json!("Ending in {count}"),
-            rule: "unknown argument",
-        },
-        Case {
             what: "a number chosen by as words",
             pointer: "/time/seconds",
             set: json!("{count, select, one {a second} other {seconds}}"),
@@ -136,9 +130,7 @@ fn a_line_wears_the_styles_its_tags_give_and_a_message_shown_plain_takes_none() 
 
     let plain = game()
         .edit_messages(|catalog| catalog["interface"]["ok"] = json!("<item>OK</item>"))
-        .try_load()
-        .err()
-        .expect("refused")
+        .refused()
         .to_string();
     assert!(
         plain.contains("this text is shown plain and takes no styles"),

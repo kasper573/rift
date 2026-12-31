@@ -5,7 +5,7 @@ use engine::core::math::Pos;
 use engine::core::units::{GroundCell, MeterSize, Meters};
 use engine::core::work::wait_for;
 use engine::systems::area::automatic::{AutomaticPiece, LaidAutomatic};
-use engine::systems::area::{self, Area, AreaDef, PropSource, StoodWork};
+use engine::systems::area::{self, Area, PropSource, StoodWork};
 use serde_json::{Value, json};
 use testkit::{Game, HEIGHTS, Map, POND, TURF, box_footprint, box_glb, path};
 
@@ -440,9 +440,7 @@ fn a_way_gets_over_liquid_up_steep_ground_and_through_walls() {
         .edit("way", "lane", |lane| {
             lane.as_object_mut().expect("a way").remove("deck");
         })
-        .try_load()
-        .err()
-        .expect("a way with no deck through the river to be refused");
+        .refused();
     assert!(
         refused
             .to_string()
@@ -615,9 +613,7 @@ fn worked_out(area: &Area) -> Vec<(u32, &LaidAutomatic)> {
 }
 
 fn standing(content: &Content) -> &Area {
-    let id = content
-        .by_path::<AreaDef>(&path("area", "yard"))
-        .expect("the yard");
+    let id = testkit::area_id(content, "yard");
     area::load(content, id)
 }
 

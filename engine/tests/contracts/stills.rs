@@ -1,12 +1,10 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bevy::app::{PluginsState, Propagate};
+use bevy::app::Propagate;
 use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
-use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::shader::Shader;
-use bevy::window::ExitCondition;
 use bevy_egui::EguiUserTextures;
 use engine::core::content::Content;
 use engine::core::geometry::{PlacedShape, Shape};
@@ -325,60 +323,29 @@ fn take_all(app: &mut App, stills: &[Entity]) -> Vec<(u32, TakenStill)> {
 /// An app that takes stills and draws nothing else.
 fn studio(gpu: &Gpu, profile: &std::path::Path) -> App {
     let mut app = App::new();
-    app.add_plugins(
-        DefaultPlugins
-            .set(WindowPlugin {
-                primary_window: None,
-                exit_condition: ExitCondition::DontExit,
-                ..default()
-            })
-            .disable::<bevy::winit::WinitPlugin>()
-            .disable::<bevy::log::LogPlugin>()
-            .set(gpu.renderer()),
-    )
-    .add_plugins((
-        FrameSamplingPlugin,
-        WorldScenePlugin,
-        VfxRenderPlugin,
-        StagePlugin,
-    ))
-    .init_resource::<EguiUserTextures>()
-    .insert_resource(Profile(profile.to_path_buf()))
-    .insert_resource(Handoff::NextFrame)
-    .insert_resource(testkit::look())
-    .init_resource::<Read>()
-    .add_observer(|read: On<ReadbackComplete>, mut taken: ResMut<Read>| {
-        taken.0.push((read.entity, read.data.clone()));
-    });
+    app.add_plugins(gpu.plugins())
+        .add_plugins((
+            FrameSamplingPlugin,
+            WorldScenePlugin,
+            VfxRenderPlugin,
+            StagePlugin,
+        ))
+        .init_resource::<EguiUserTextures>()
+        .insert_resource(Profile(profile.to_path_buf()))
+        .insert_resource(Handoff::NextFrame)
+        .insert_resource(testkit::look());
     let _ = app.world_mut().resource_mut::<Assets<Shader>>().insert(
         GROUND_LIT_SHADER.id(),
         ground_lit_shader(&stages::weather_helpers()),
     );
-    while app.plugins_state() != PluginsState::Ready {
-        bevy::tasks::tick_global_task_pools_on_main_thread();
-    }
-    app.finish();
-    app.cleanup();
+    crate::gpu::make_ready(&mut app);
     app
 }
 
 /// The pixels of a still taken, row by row from the top.
 fn read(app: &mut App, picture: &TakenStill) -> Vec<[u8; 4]> {
-    let readback = app
-        .world_mut()
-        .spawn(Readback::texture(picture.image().clone()))
-        .id();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    loop {
-        app.update();
-        let read = app.world().resource::<Read>();
-        if let Some((_, pixels)) = read.0.iter().find(|(entity, _)| *entity == readback) {
-            let pixels = pixels.as_chunks::<4>().0.to_vec();
-            app.world_mut().despawn(readback);
-            return pixels;
-        }
-        assert!(Instant::now() < deadline, "the still is read back");
-    }
+    let pixels = crate::gpu::read_back(app, picture.image().clone());
+    pixels.as_chunks::<4>().0.to_vec()
 }
 
 /// An sRGB pixel's colour as light, in linear terms.
@@ -393,6 +360,3 @@ fn linear(pixel: [u8; 4]) -> [f32; 3] {
     };
     [channel(pixel[0]), channel(pixel[1]), channel(pixel[2])]
 }
-
-#[derive(Resource, Default)]
-struct Read(Vec<(Entity, Vec<u8>)>);

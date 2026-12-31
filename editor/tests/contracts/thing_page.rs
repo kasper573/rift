@@ -175,6 +175,16 @@ fn a_list_under_a_thing_is_written_whole_by_its_first_change_and_goes_back_whole
 
     page.mark(&mut editor, "/types");
     assert_eq!(page.file(&mut editor), based_skill(json!({})));
+
+    page.click_on(&mut editor, "+ Add");
+    page.type_text(&mut editor, "available to");
+    page.press(&mut editor, Key::Enter, Modifiers::NONE);
+    let holds = based_skill(json!({ "requires": true }));
+    assert_eq!(
+        page.file(&mut editor),
+        holds,
+        "until its maker says otherwise"
+    );
 }
 
 #[test]
@@ -606,6 +616,9 @@ fn what_cannot_be_belongs_to_the_value_it_was_typed_over() {
 
 #[test]
 fn a_number_typed_as_a_change_of_what_stood_there_is_worked_out() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = support::game().npc("wolf", 10.0, json!({}));
+    let mut editor = support::open(game, &scratch);
     for (typed, written) in [
         ("+5", 13.0),
         ("-2", 6.0),
@@ -614,15 +627,15 @@ fn a_number_typed_as_a_change_of_what_stood_there_is_worked_out() {
         ("=10", 10.0),
         ("8", 8.0),
     ] {
-        let scratch = tempfile::tempdir().expect("scratch");
-        let game = support::game().npc("wolf", 10.0, json!({}));
-        let mut editor = support::open(game, &scratch);
         let mut page = Page::of(&mut editor, "npc", "wolf");
 
         page.type_over(&mut editor, "8", typed);
 
         let leash = page.file(&mut editor)["leash"].as_f64();
         assert_eq!(leash, Some(written), "{typed}");
+        if written != 8.0 {
+            editor.undo();
+        }
     }
 }
 
@@ -1810,29 +1823,6 @@ fn a_quests_card_shows_only_what_the_quest_has() {
     let shown = &barred.file(&mut editor)["reveal"];
     assert_eq!(*shown, json!(["gains", "locked"]));
     assert_eq!(support::refused(&mut editor), None);
-}
-
-#[test]
-fn a_condition_added_holds_until_its_maker_says_otherwise_and_comes_in_sight() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(skills(json!({})), &scratch);
-    let mut page = Page::of(&mut editor, "skill", BASED);
-
-    page.click_on(&mut editor, "+ Add");
-    page.type_text(&mut editor, "available to");
-    page.press(&mut editor, Key::Enter, Modifiers::NONE);
-
-    assert_eq!(
-        page.file(&mut editor),
-        based_skill(json!({ "requires": true }))
-    );
-    let (place, shown) = editor
-        .form
-        .landing
-        .marked()
-        .expect("what was added is marked");
-    assert_eq!(place.pointer, "/requires");
-    assert!(shown.is_some(), "and in sight");
 }
 
 /// A part added low on a page comes in sight with the fields it is added for, not its heading alone.

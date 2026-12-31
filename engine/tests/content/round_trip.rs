@@ -10,20 +10,7 @@ use walkdir::WalkDir;
 use crate::support::game;
 
 #[test]
-fn a_folder_written_from_scratch_lists_every_file_of_a_written_kind() {
-    let game = rich_game();
-    let declared = written_kinds(&game);
-    let out = tempfile::tempdir().expect("a temp folder");
-
-    let writer = write(game.registry(), game.load(), out.path()).expect("written");
-
-    let written: BTreeSet<String> = writer.written().iter().cloned().collect();
-    assert_eq!(written, declared);
-    assert_eq!(on_disk(out.path()), declared);
-}
-
-#[test]
-fn writing_a_written_folder_back_changes_no_bytes() {
+fn a_folder_is_written_whole_and_writing_it_back_changes_no_bytes() {
     let game = rich_game();
     let out = tempfile::tempdir().expect("a temp folder");
     for (path, bytes) in game.folder().files {
@@ -34,7 +21,11 @@ fn writing_a_written_folder_back_changes_no_bytes() {
         }
     }
     let registry = game.registry();
+    let declared = written_kinds(&game);
     let first = write(registry, game.load(), out.path()).expect("written");
+    let written: BTreeSet<String> = first.written().iter().cloned().collect();
+    assert_eq!(written, declared);
+    assert!(on_disk(out.path()).is_superset(&written));
 
     let reread = load(registry, out.path());
     let again = write(registry, reread, out.path()).expect("written again");

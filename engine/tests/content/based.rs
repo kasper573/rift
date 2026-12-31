@@ -2,8 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use engine::core::content::{
-    FieldsFile, FolderReader, Layer, LoadReport, MemoryFolder, SchemaMark, content_path,
-    fields_file,
+    FieldsFile, FolderReader, Layer, MemoryFolder, SchemaMark, content_path, fields_file,
 };
 use engine::systems::item::ItemDef;
 use engine::systems::npc::NpcDef;
@@ -106,8 +105,8 @@ fn a_default_file_is_no_thing_of_the_game() {
         wolves(json!({ "held": [default] })),
         wolves(json!({ "based_on": "starter/default.npc.json" })),
     ] {
-        let report = refused(named);
-        assert_eq!(rules(&report), ["missing file"], "{report}");
+        let report = Game::refused(named);
+        assert_eq!(testkit::rules(&report), ["missing file"], "{report}");
     }
 }
 
@@ -146,7 +145,7 @@ fn a_base_is_another_thing_of_the_type_that_stands_alone() {
         ),
     ];
     for (what, game, expected) in cases {
-        let report = refused(game);
+        let report = Game::refused(game);
         let found: Vec<(&String, &str)> = report
             .errors
             .iter()
@@ -161,18 +160,18 @@ fn a_base_is_another_thing_of_the_type_that_stands_alone() {
             "{what}: {report}"
         );
     }
-    let report = refused(based("wlof.npc.json", None));
+    let report = Game::refused(based("wlof.npc.json", None));
     assert_eq!(
         report.errors[0].problem.nearest.as_deref(),
         Some("\"wolf.npc.json\"")
     );
 
-    let unbased = refused(game().row(
+    let unbased = Game::refused(game().row(
         "memories",
         "met",
         json!({ "name": "Met", "based_on": "seen" }),
     ));
-    assert_eq!(rules(&unbased), ["unknown field"], "{unbased}");
+    assert_eq!(testkit::rules(&unbased), ["unknown field"], "{unbased}");
 }
 
 #[test]
@@ -185,8 +184,8 @@ fn every_object_a_file_can_lay_says_whether_it_is_laid_key_by_key_or_whole() {
 fn a_type_laid_over_another_file_refuses_a_field_it_has_not() {
     let laid = registry().shapes().tables.iter();
     let refuses = |table: &str| {
-        let report = refused(game().row(table, "odd", json!({ "no_such_field": 1 })));
-        rules(&report).contains(&"unknown field")
+        let report = Game::refused(game().row(table, "odd", json!({ "no_such_field": 1 })));
+        testkit::rules(&report).contains(&"unknown field")
     };
     let taking: Vec<&str> = laid
         .filter(|shape| shape.based || shape.default.is_some())
@@ -195,8 +194,8 @@ fn a_type_laid_over_another_file_refuses_a_field_it_has_not() {
         .collect();
     assert_eq!(taking, Vec::<&str>::new());
 
-    let report = refused(wolves(json!({ "lesh": 3.0 })));
-    assert_eq!(rules(&report), ["unknown field"], "{report}");
+    let report = Game::refused(wolves(json!({ "lesh": 3.0 })));
+    assert_eq!(testkit::rules(&report), ["unknown field"], "{report}");
 }
 
 /// Whatever two things of a type say, basing one on the other or making it stand alone changes how
@@ -399,18 +398,6 @@ fn a_thing_is_written_back_as_what_it_says_itself_and_what_was_changed() {
         stated["sounds"], "quiet",
         "what its type's default says for things of another sort is said where it is picked"
     );
-}
-
-fn refused(game: Game) -> LoadReport {
-    game.try_load().err().expect("refused")
-}
-
-fn rules(report: &LoadReport) -> Vec<&'static str> {
-    report
-        .errors
-        .iter()
-        .map(|error| error.problem.rule)
-        .collect()
 }
 
 /// Which file says a value, for whoever shows a thing's values.

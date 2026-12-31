@@ -1070,12 +1070,8 @@ fn a_move_by_a_skill_lands_where_its_mover_could_walk_within_its_reach() {
 #[test]
 fn a_floor_or_a_climb_laid_where_nobody_could_stand_is_refused() {
     let rules = |game: Game| -> Vec<&'static str> {
-        let report = game.try_load().err().expect("refused");
-        report
-            .errors
-            .iter()
-            .map(|error| error.problem.rule)
-            .collect()
+        let report = game.refused();
+        testkit::rules(&report)
     };
     let laid = |change: &dyn Fn(&mut Value)| {
         town(house(true, "open", false))
@@ -1256,9 +1252,7 @@ fn creature(sim: &mut Sim, kind: &str, at: impl Into<StoreyPos>) -> Entity {
 }
 
 fn standing_in(content: &Content) -> &Area {
-    let id = content
-        .by_path::<AreaDef>(&path("area", "town"))
-        .expect("the town");
+    let id = testkit::area_id(content, "town");
     area::load(content, id)
 }
 

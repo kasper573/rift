@@ -7,10 +7,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use bevy::math::{Vec2, Vec3};
 use engine::core::content::gltf::placeholder_body;
 use engine::core::content::{
-    Content, ContentFolder, ErrorPlace, FileVersion, FolderEntry, FolderReader, LoadPurpose,
-    LoadReport, MemoryFolder, RULES_FILE, SETTINGS_FILE, load,
+    ContentFolder, ErrorPlace, FileVersion, FolderEntry, FolderReader, LoadPurpose, LoadReport,
+    MemoryFolder, RULES_FILE, SETTINGS_FILE, load,
 };
-use engine::core::ground::{GroundSize, PaintMap, TileKey};
+use engine::core::ground::{GroundSize, PaintMap};
 use engine::core::vfx::Stage;
 use engine::systems::actor::model::MAX_CHARACTER_TRIANGLES;
 use engine::systems::area::prop::MAX_PROP_TRIANGLES;
@@ -37,9 +37,7 @@ fn every_rule_names_its_file_line_pointer_and_nearest_value() {
         })
         .area("cove", &Map::open(8, 8), json!([]))
         .part("area", "cove", "paint/0_0_0.png", png(8, 8))
-        .try_load()
-        .err()
-        .expect("refused");
+        .refused();
 
     let json = |line: usize, column: usize, pointer: &str| ErrorPlace::Json {
         line,
@@ -98,9 +96,7 @@ fn every_rule_names_its_file_line_pointer_and_nearest_value() {
             settings["start"]["x"] = json!(40.0);
             settings["start"]["y"] = json!(40.0);
         })
-        .try_load()
-        .err()
-        .expect("refused");
+        .refused();
     assert_eq!(
         named(&unwalkable),
         [(
@@ -225,11 +221,6 @@ fn an_areas_terrain_parts_are_held_to_its_size_and_depth() {
             rule: "not a tile of the ground",
         },
         Case {
-            part: "paint/1_0_0.png",
-            png: grey8(512, 512),
-            rule: "not a tile of the ground",
-        },
-        Case {
             part: "height/00_0_0.png",
             png: wide(513, 513),
             rule: "not a tile of the ground",
@@ -244,9 +235,7 @@ fn an_areas_terrain_parts_are_held_to_its_size_and_depth() {
         let report = game()
             .area("cove", &Map::open(8, 8), json!([]))
             .part("area", "cove", case.part, case.png)
-            .try_load()
-            .err()
-            .expect("refused");
+            .refused();
         let rules = rules_in(&report, &format!("cove.area/{}", case.part));
         assert!(
             rules.iter().any(|(rule, _)| *rule == case.rule),
@@ -267,9 +256,7 @@ fn an_areas_terrain_parts_are_held_to_its_size_and_depth() {
             .edit("area", "cove", |cove| {
                 cove["relief"] = json!({ "lowest": lowest, "highest": highest });
             })
-            .try_load()
-            .err()
-            .expect("refused");
+            .refused();
         assert!(
             rules_in(&report, "cove.area/config.json")
                 .iter()
@@ -295,9 +282,7 @@ fn an_areas_terrain_parts_are_held_to_its_size_and_depth() {
                 cove["terrains"] = json!({ "0": path("terrain", TURF) });
                 cove["made"] = json!({ "rules": made });
             })
-            .try_load()
-            .err()
-            .expect("refused");
+            .refused();
         assert!(
             rules_in(&report, "cove.area/config.json")
                 .iter()
@@ -305,72 +290,6 @@ fn an_areas_terrain_parts_are_held_to_its_size_and_depth() {
             "{rule}: {report}"
         );
     }
-
-    // A ground wider than a tile needs no files for its coarser levels: they read what the tiles
-    // under them say, finer winning over a coarse file that says otherwise.
-    let size = GroundSize {
-        width: 300,
-        height: 20,
-    };
-    let striped = PaintMap::from_fn(size, |column, _| (column / 100 % 2) as u8);
-    let above = TileKey {
-        level: 1,
-        column: 0,
-        row: 0,
-    };
-    let mut other = PaintMap::plain(size);
-    for column in 0..150 {
-        for row in 0..10 {
-            other.put_on(above.level, column, row, 0);
-        }
-    }
-    let finest = |game: Game, paint: &PaintMap| {
-        paint
-            .sources()
-            .into_iter()
-            .filter(|key| key.level == 0)
-            .fold(game, |game, key| {
-                let bytes = paint
-                    .encode_tile(key)
-                    .expect("it reads")
-                    .expect("a tile of the paint");
-                game.part(
-                    "area",
-                    "ridge",
-                    &format!("paint/{}.png", key.name()),
-                    bytes.to_vec(),
-                )
-            })
-    };
-    let ridge = || game().area("ridge", &Map::open(300, 20), json!([]));
-    let paint_of = |content: &Content| {
-        let ridge = content
-            .by_path::<AreaDef>(&path("area", "ridge"))
-            .expect("the area loads");
-        area::load(content, ridge)
-            .paint
-            .whole(testkit::off())
-            .value_at(1, 60, 5)
-    };
-    let alone = finest(ridge(), &striped).load();
-    assert_eq!(paint_of(&alone), 1, "the finest tiles alone");
-    let under_other = finest(ridge(), &striped)
-        .part(
-            "area",
-            "ridge",
-            &format!("paint/{}.png", above.name()),
-            other
-                .encode_tile(above)
-                .expect("it reads")
-                .expect("a tile of the paint")
-                .to_vec(),
-        )
-        .load();
-    assert_eq!(
-        paint_of(&under_other),
-        1,
-        "under a coarse file that says otherwise"
-    );
 }
 
 /// A 32-bit value a pixel PNG of `width` × `height` pixels, as a tile of heights is kept: 16-bit
@@ -444,9 +363,7 @@ fn a_model_over_the_style_budget_or_short_of_what_its_prop_names_is_refused_at_i
             roof_glb(Vec2::ONE, 0.1, "wood", [1.0; 4]),
             json!({ "footprint": [], "opening": {} }),
         )
-        .try_load()
-        .err()
-        .expect("refused");
+        .refused();
     let mut refused: Vec<(&str, String)> = report
         .errors
         .iter()
@@ -529,34 +446,6 @@ fn an_action_takes_only_the_keys_and_buttons_it_reads_and_a_whole_game_leaves_no
 }
 
 #[test]
-fn a_basic_attack_that_costs_or_cools_down_is_refused() {
-    let report = game()
-        .sword()
-        .item("ore", json!({ "category": "material" }))
-        .edit("skill", "strike", |strike| {
-            strike["uses_up"] = json!([{ "item": path("item", "ore"), "count": 1 }]);
-            strike["cooldown"] = json!(2.0);
-        })
-        .try_load()
-        .err()
-        .expect("refused");
-
-    assert_eq!(
-        rules_in(&report, "strike.skill.json"),
-        vec![
-            (
-                "basic attack that uses items up",
-                "nothing: a basic attack is used again and again"
-            ),
-            (
-                "basic attack with a cooldown",
-                "nothing: a basic attack is used again and again"
-            ),
-        ]
-    );
-}
-
-#[test]
 fn a_game_file_that_does_not_parse_is_refused_at_its_field() {
     let unread_settings = game()
         .quest(
@@ -579,7 +468,7 @@ fn a_game_file_that_does_not_parse_is_refused_at_its_field() {
             "needed",
         ),
     ] {
-        let report = game.try_load().err().expect("refused");
+        let report = game.refused();
         let error = report
             .errors
             .iter()
@@ -590,37 +479,24 @@ fn a_game_file_that_does_not_parse_is_refused_at_its_field() {
 }
 
 #[test]
-fn a_games_map_reaches_rise_from_the_closest() {
-    for (reaches, refused) in [
-        (json!([]), Some("no reach")),
-        (json!([16.0, 0.0]), Some("out of range")),
-        (json!([32.0, 16.0]), Some("out of order")),
-        (json!([16.0, 32.0, 64.0]), None),
-    ] {
-        let loaded = game()
-            .edit_settings(|settings| settings["map_reaches"] = reaches.clone())
-            .try_load();
-        let rules: Vec<&str> = loaded
-            .as_ref()
-            .err()
-            .map(|report| {
-                report
-                    .errors
-                    .iter()
-                    .map(|error| error.problem.rule)
-                    .collect()
-            })
-            .unwrap_or_default();
-        assert_eq!(rules, Vec::from_iter(refused), "reaches of {reaches}");
-    }
-}
-
-#[test]
-fn a_days_times_begin_in_the_order_of_their_hours_each_under_its_own_name() {
+fn a_settings_field_is_held_to_its_rule() {
     let time = |name: &str, from: f32, eases: f32| json!({ "name": name, "from": from, "eases": eases, "color": [0, 0, 0], "icon": "icons/time.png" });
-    for (times, refused) in [
-        (json!([]), None),
+    let band = |at: f32| json!({ "at": at, "color": [220, 227, 234] });
+    let set = |settings: &mut Value, field: &str, value: Value| match field {
+        "daylight" => {
+            settings[field] = json!({ "day_length": 1200.0, "start": 10.0, "times": value });
+        }
+        "vital_bars" => settings[field]["allies"]["shield"] = value,
+        _ => settings[field] = value,
+    };
+    for (field, value, broken) in [
+        ("map_reaches", json!([]), Some("no reach")),
+        ("map_reaches", json!([16.0, 0.0]), Some("out of range")),
+        ("map_reaches", json!([32.0, 16.0]), Some("out of order")),
+        ("map_reaches", json!([16.0, 32.0, 64.0]), None),
+        ("daylight", json!([]), None),
         (
+            "daylight",
             json!([
                 time("Dawn", 5.0, 1.0),
                 time("Day", 8.0, 1.0),
@@ -628,24 +504,29 @@ fn a_days_times_begin_in_the_order_of_their_hours_each_under_its_own_name() {
             ]),
             None,
         ),
-        (json!([time("Always", 9.0, 24.0)]), None),
+        ("daylight", json!([time("Always", 9.0, 24.0)]), None),
         (
+            "daylight",
             json!([time("Day", 8.0, 0.0), time("Noon", 8.0, 0.0)]),
             Some("same hour"),
         ),
         (
+            "daylight",
             json!([time("Night", 21.0, 0.0), time("Day", 8.0, 0.0)]),
             Some("out of order"),
         ),
         (
+            "daylight",
             json!([time("Night", 2.0, 0.0), time("Night", 21.0, 0.0)]),
             Some("duplicate name"),
         ),
         (
+            "daylight",
             json!([time("Dawn", 5.0, 4.0), time("Day", 8.0, 0.0)]),
             Some("out of range"),
         ),
         (
+            "daylight",
             json!([
                 time("Day", 8.0, 0.0),
                 time("Dusk", 18.0, 4.0),
@@ -653,55 +534,35 @@ fn a_days_times_begin_in_the_order_of_their_hours_each_under_its_own_name() {
             ]),
             Some("out of range"),
         ),
-        (json!([time("Late", 24.0, 0.0)]), Some("out of range")),
+        (
+            "daylight",
+            json!([time("Late", 24.0, 0.0)]),
+            Some("out of range"),
+        ),
+        ("vital_bars", json!([band(0.0), band(0.5), band(1.0)]), None),
+        ("vital_bars", json!([band(0.0), band(0.0)]), None),
+        ("vital_bars", json!([band(0.0)]), Some("out of range")),
+        (
+            "vital_bars",
+            json!([band(0.6), band(0.4)]),
+            Some("out of range"),
+        ),
+        (
+            "vital_bars",
+            json!([band(0.0), band(1.5)]),
+            Some("out of range"),
+        ),
     ] {
         let loaded = game()
             .asset("icons/time.png", png(1, 1))
-            .edit_settings(|settings| {
-                settings["daylight"] =
-                    json!({ "day_length": 1200.0, "start": 10.0, "times": times.clone() });
-            })
+            .edit_settings(|settings| set(settings, field, value.clone()))
             .try_load();
-        let rules: Vec<&str> = loaded
-            .as_ref()
-            .err()
-            .map(|report| {
-                report
-                    .errors
-                    .iter()
-                    .map(|error| error.problem.rule)
-                    .collect()
-            })
-            .unwrap_or_default();
-        assert_eq!(rules, Vec::from_iter(refused), "times of {times}");
-    }
-}
-
-#[test]
-fn a_shield_on_a_bar_passes_through_two_bands_or_more_from_top_to_bottom() {
-    let band = |at: f32| json!({ "at": at, "color": [220, 227, 234] });
-    for (bands, refused) in [
-        (json!([band(0.0), band(0.5), band(1.0)]), None),
-        (json!([band(0.0), band(0.0)]), None),
-        (json!([band(0.0)]), Some("out of range")),
-        (json!([band(0.6), band(0.4)]), Some("out of range")),
-        (json!([band(0.0), band(1.5)]), Some("out of range")),
-    ] {
-        let loaded = game()
-            .edit_settings(|settings| settings["vital_bars"]["allies"]["shield"] = bands.clone())
-            .try_load();
-        let rules: Vec<&str> = loaded
-            .as_ref()
-            .err()
-            .map(|report| {
-                report
-                    .errors
-                    .iter()
-                    .map(|error| error.problem.rule)
-                    .collect()
-            })
-            .unwrap_or_default();
-        assert_eq!(rules, Vec::from_iter(refused), "bands {bands}");
+        let rules = loaded.err().map(|report| testkit::rules(&report));
+        assert_eq!(
+            rules.unwrap_or_default(),
+            Vec::from_iter(broken),
+            "{field} of {value}"
+        );
     }
 }
 
@@ -776,13 +637,7 @@ fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the
         let rules: Vec<&str> = loaded
             .as_ref()
             .err()
-            .map(|report| {
-                report
-                    .errors
-                    .iter()
-                    .map(|error| error.problem.rule)
-                    .collect()
-            })
+            .map(|report| testkit::rules(report))
             .unwrap_or_default();
         assert_eq!(rules, Vec::from_iter(refused), "modules of {modules}");
     }
@@ -819,13 +674,7 @@ fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the
         let rules: Vec<&str> = loaded
             .as_ref()
             .err()
-            .map(|report| {
-                report
-                    .errors
-                    .iter()
-                    .map(|error| error.problem.rule)
-                    .collect()
-            })
+            .map(|report| testkit::rules(report))
             .unwrap_or_default();
         assert_eq!(
             rules,
@@ -888,13 +737,7 @@ fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the
         let rules: Vec<&str> = loaded
             .as_ref()
             .err()
-            .map(|report| {
-                report
-                    .errors
-                    .iter()
-                    .map(|error| error.problem.rule)
-                    .collect()
-            })
+            .map(|report| testkit::rules(report))
             .unwrap_or_default();
         assert_eq!(rules, Vec::from_iter(refused), "an absence of {fields}");
     }
@@ -916,7 +759,7 @@ fn a_file_that_did_not_load_is_reported_alone() {
         json!({ "when_round_cleared": {} }),
         json!([{ "wake": { "life": "reward" } }]),
     );
-    let cases: [(&str, Game, &str); 7] = [
+    let cases: [(&str, Game, &str); 6] = [
         (
             "an area hearing the rounds of a life it places, the first class naming a skill",
             game()
@@ -948,21 +791,6 @@ fn a_file_that_did_not_load_is_reported_alone() {
                         },
                     ]),
                 ),
-            "broken.skill.json",
-        ),
-        (
-            "a class tree naming a skill",
-            game()
-                .row("skill", "broken", json!({ "name": "Broken", "icon": 3 }))
-                .edit("class", "hero", |hero| {
-                    hero["tree"] = json!([
-                        {
-                            "key": "broken",
-                            "skill": path("skill", "broken"),
-                            "at": [0.0, -0.428571],
-                        },
-                    ]);
-                }),
             "broken.skill.json",
         ),
         (
@@ -1028,7 +856,7 @@ fn a_file_that_did_not_load_is_reported_alone() {
         ),
     ];
     for (case, game, broken) in cases {
-        let report = game.try_load().err().expect("refused");
+        let report = game.refused();
 
         let files: Vec<&str> = report
             .errors
@@ -1162,7 +990,7 @@ fn a_vfx_is_played_filling_only_the_parameters_its_row_declares_as_they_are_decl
 
 /// Holds `game` to being refused by `rule` at `field` of `file`.
 fn refused(game: Game, file: &str, rule: &str, field: &str) {
-    let report = game.try_load().err().expect("refused");
+    let report = game.refused();
     let found = report.errors.iter().any(|error| {
         error.file == file
             && error.problem.rule == rule
@@ -1279,7 +1107,7 @@ fn a_vfx_shader_is_held_to_its_source_its_parameters_and_the_layers_that_fill_th
         .lines()
         .position(|line| line.contains("oops"))
         .expect("its line");
-    let report = broken.try_load().err().expect("refused");
+    let report = broken.refused();
     let error = report
         .errors
         .iter()
@@ -1348,12 +1176,7 @@ fn a_shader_that_moves_the_prop_it_draws_says_how_far() {
 
 #[test]
 fn a_whole_game_has_its_settings_and_something_in_every_slot_that_can_do_the_slots_job() {
-    let report = Game::new()
-        .remove(SETTINGS_FILE)
-        .whole()
-        .try_load()
-        .err()
-        .expect("refused");
+    let report = Game::new().remove(SETTINGS_FILE).whole().refused();
     let error = report
         .errors
         .iter()
@@ -1368,9 +1191,7 @@ fn a_whole_game_has_its_settings_and_something_in_every_slot_that_can_do_the_slo
             .vfx("plain")
             .asset("small.png", png(4, 4))
             .whole()
-            .try_load()
-            .err()
-            .expect("refused");
+            .refused();
         report.to_string()
     };
     type Change = fn(&mut Value);
@@ -1573,9 +1394,7 @@ fn a_saved_group_with_a_house_whose_windows_have_no_end_is_told_of_and_ends_the_
             hut["windows"] = json!({ "prop": path("prop", "door"), "apart": 0.0, "up": 0.5 });
         })
         .group("homes", homes)
-        .try_load()
-        .err()
-        .expect("refused");
+        .refused();
     let told: Vec<(&str, &str)> = (report.errors.iter())
         .map(|error| (&*error.file, error.problem.rule))
         .collect();

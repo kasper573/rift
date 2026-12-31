@@ -31,7 +31,7 @@ fn leash(editor: &mut Editor, name: &str) -> f64 {
 }
 
 #[test]
-fn a_default_says_how_many_take_each_value_and_an_edit_there_changes_what_those_load() {
+fn a_default_says_how_many_take_each_value_and_an_edit_there_changes_what_those_load_but_no_name() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(herd(), &scratch);
     let mut page = Page::at(&mut editor, "npc", vec![CREATURE_DEFAULT.to_owned()]);
@@ -46,6 +46,9 @@ fn a_default_says_how_many_take_each_value_and_an_edit_there_changes_what_those_
     page.type_in(&mut editor, "/leash", "5");
     assert_eq!(leash(&mut editor, "deer"), 5.0);
     assert_eq!(leash(&mut editor, "wolf"), 8.0, "its own stays");
+    let project = editor.project.as_ref().expect("a project");
+    let step = project.history.steps().last().expect("a step");
+    assert_eq!(step.words, "Edit leash of Creature default");
     editor.undo();
     assert_eq!(leash(&mut editor, "deer"), 20.0, "one undo");
 
@@ -61,24 +64,14 @@ fn a_default_says_how_many_take_each_value_and_an_edit_there_changes_what_those_
     );
     page.mark(&mut editor, "/leash");
     assert_eq!(file_of(&mut editor, CREATURE_DEFAULT)["leash"], 8.0);
-}
 
-#[test]
-fn what_only_a_thing_itself_can_say_takes_no_value_on_its_default() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(herd(), &scratch);
-    let mut page = Page::at(&mut editor, "npc", vec![CREATURE_DEFAULT.to_owned()]);
+    page.settle(&mut editor);
     let before = page.file(&mut editor);
     let name = page.field("/name");
     let own = "each creature says its own";
     assert!(matches!(name.stands.state(), FieldState::NotHere { said } if said == own));
-    assert!(name.mark.is_none() && name.offer.is_none());
-
-    let across = [0.3, 0.5, 0.8].map(|part| name.rect.lerp_inside(ui::egui::vec2(part, 0.5)));
-    for at in across {
-        page.click(&mut editor, at);
-        page.type_text(&mut editor, "Everyone");
-    }
+    page.click(&mut editor, name.rect.center());
+    page.type_text(&mut editor, "Everyone");
     assert_eq!(page.file(&mut editor), before);
 }
 

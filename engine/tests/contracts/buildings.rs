@@ -339,12 +339,8 @@ fn a_roof_over_an_open_side_rests_on_posts_along_it() {
 #[test]
 fn a_building_that_cannot_be_built_is_refused() {
     let rules = |game: Game| -> Vec<&'static str> {
-        let report = game.try_load().err().expect("refused");
-        report
-            .errors
-            .iter()
-            .map(|error| error.problem.rule)
-            .collect()
+        let report = game.refused();
+        testkit::rules(&report)
     };
     let changed = |change: &dyn Fn(&mut Value)| {
         let mut house = house(AT, 2);
@@ -764,9 +760,7 @@ fn shapes_box(area: &Area, at: usize) -> (Vec3, Vec3) {
 }
 
 fn standing(content: &Content) -> &Area {
-    let id = content
-        .by_path::<AreaDef>(&path("area", "town"))
-        .expect("the town");
+    let id = testkit::area_id(content, "town");
     area::load(content, id)
 }
 
@@ -852,12 +846,6 @@ fn nobody_walks_through_a_wall_or_a_door_that_is_shut() {
             json!([]),
             NOON,
             (true, true, true),
-        ),
-        (
-            json!([timed(), between("shut")]),
-            json!([]),
-            NOON,
-            (true, false, true),
         ),
         (
             json!([timed(), between("shut")]),
