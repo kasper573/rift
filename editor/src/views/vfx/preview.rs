@@ -330,8 +330,8 @@ pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
         if field.width(FIELD_WIDTH).show(ui) {
             view.seek(Seconds(moment));
         }
-        toggles.rounds.options(ui);
     });
+    ui.horizontal(|ui| toggles.rounds.options(ui));
     played_on(ui, views, &content, &fits, on);
     let tried = views.tried.entry(key.to_owned()).or_default();
     if !specs.is_empty() {

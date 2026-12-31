@@ -87,6 +87,7 @@ pub(crate) fn show_row_tab(editor: &mut Editor, ui: &mut Ui, table: &str, key: &
         preview::heading(editor, ui, table);
         preview::show(editor, ui, table, key);
         crate::does::run::player(editor, ui, table, key, PlayerPlace::UnderPreview);
+        preview::reads(editor, ui, table, key);
     });
 }
 

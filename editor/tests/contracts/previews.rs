@@ -125,6 +125,24 @@ fn a_status_is_put_on_and_taken_off_over_and_over() {
     );
 }
 
+#[test]
+fn what_players_read_of_a_skill_stands_after_all_that_works_its_preview() {
+    let does =
+        json!([{ "damage": { "type": "none", "amount": 1.0, "who": testkit::told("target") } }]);
+    let skill = json!({
+        "name": "Trick", "icon": "icons/skill.png", "points": [1],
+        "target": "enemy", "range": 6.0,
+        "script": chain(json!({ "when_used": {} }), does),
+    });
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(game().row("skill", "trick", skill), &scratch);
+    let of = EditorPage::for_row(SkillDef::TABLE, &path("skill", "trick"));
+    let page = TallPage::of(&mut editor, of);
+    let down = ["Preview", "Loop", "Restart", "Players will read"];
+    let down = down.map(|part| page.drawn.at(part).y);
+    assert!(down.is_sorted(), "{down:?}");
+}
+
 /// A skill's page shows a use of it over and over, by someone who has it and on whoever it is
 /// for, its marks on the ground while it is aimed and what it does to each of them told over their
 /// head, as in play; one that is never used shows someone at rest.

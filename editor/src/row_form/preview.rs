@@ -140,6 +140,26 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     });
 }
 
+/// What players will read of the thing at `key`, where the game words any of it from what it does.
+pub(super) fn reads(editor: &Editor, ui: &mut Ui, table: &str, key: &str) {
+    let Some(content) = editor.loaded() else {
+        return;
+    };
+    match table {
+        StatusEffectDef::TABLE => {
+            if let Some(effect) = content.by_path::<StatusEffectDef>(key) {
+                reads::status(ui, &content, effect);
+            }
+        }
+        SkillDef::TABLE => {
+            if let Some(skill) = content.by_path::<SkillDef>(key) {
+                reads::skill(ui, &content, skill);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn at_rest(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     match table {
         StatusEffectDef::TABLE => return show_status(editor, ui, key),
@@ -240,7 +260,6 @@ fn show_status(editor: &mut Editor, ui: &mut Ui, key: &str) {
                 }
             });
     });
-    reads::status(ui, &content, effect);
 }
 
 /// A skill as its card, or used on a loop by a character set up to use it, at whatever it targets,
@@ -277,7 +296,6 @@ fn show_skill(editor: &mut Editor, ui: &mut Ui, key: &str) {
             }
         }
     }
-    reads::skill(ui, &content, skill);
 }
 
 fn draw_preview(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
