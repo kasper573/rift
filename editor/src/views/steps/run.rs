@@ -294,7 +294,11 @@ pub(crate) fn keep_on(
             if run.state != StepsRunState::Unspoken {
                 run.go();
             }
-            editor.views.steps.run = Some(run);
+            let steps = &mut editor.views.steps;
+            let last = steps.run.take();
+            let same_place = last.filter(|last| last.of == run.of && last.area == run.area);
+            run.stage = same_place.and_then(|last| last.stage);
+            steps.run = Some(run);
             Ok(())
         }
         Err(why) => {
