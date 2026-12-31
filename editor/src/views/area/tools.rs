@@ -145,10 +145,8 @@ pub(crate) fn navigate(
         height: frame.canvas.screen.height(),
         farthest,
         freedom: CameraFreedom::OverGround,
+        keys: frame.keys,
     };
-    if frame.keys {
-        views.camera.slide_by_keys(ui, camera);
-    }
     views.camera.navigate(ui, frame.response, camera, room)
 }
 

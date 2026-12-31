@@ -227,6 +227,7 @@ fn show_live(
         return None;
     };
     let paused = editor.views.toggles.is_paused(of);
+    let clouds = editor.views.area.viewports.clouds();
     let stages = &mut editor.views.stage;
     stages.shown.insert(key.to_owned());
     let live = match stages.live.remove(key) {
@@ -237,7 +238,7 @@ fn show_live(
         if paused {
             live.hold(now);
         } else {
-            live.play(&content, now)?;
+            live.play(&content, (now, clouds))?;
         }
         Ok(live)
     });
@@ -261,13 +262,11 @@ fn show_live(
     }
     let camera = view_stage::framing_live(framed);
     ui.ctx().request_repaint();
-    let lights = editor.views.toggles.lights;
     let statuses = shown.statuses.clone();
     let drawn = draw(editor, ui, key, camera, |ui, canvas, picture| {
         draw_plates(ui, canvas, &content, &shown);
         StageShot {
             live: Some(shown),
-            lit: lights.light(canvas.area()),
             ..shot(&content, picture, PosedScene::default())
         }
     });
@@ -366,7 +365,11 @@ fn draw(
     editor.views.stage.seen.insert(key.to_owned(), state);
     let turntable = turntable?;
     let canvas = turntable.canvas.clone();
-    let shot = stand(&mut turntable.over(ui), &canvas, turntable.picture.clone());
+    let lit = options::light(editor, canvas.area());
+    let shot = StageShot {
+        lit,
+        ..stand(&mut turntable.over(ui), &canvas, turntable.picture.clone())
+    };
     turntable.show(editor, ui, shot);
     ui.ctx().request_repaint();
     Some(DrawnStage { canvas })

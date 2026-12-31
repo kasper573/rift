@@ -3,7 +3,7 @@ use rayon::prelude::*;
 
 use super::area_def::AreaDef;
 use super::standing::{Area, UPRIGHT};
-use super::{AreaLight, TerrainId, Weather, WeatherDef};
+use super::{AreaLight, TerrainId, Weather, WeatherDef, practice};
 use crate::core::content::{Content, ContentProblem, FileHash, FileHashes};
 use crate::core::ground::{
     Air, GroundGrid, GroundSize, GroundValue, Heightfield, KeptGround, LiquidMap, LiquidSurface,
@@ -105,7 +105,8 @@ pub(super) struct Ground {
 
 impl Ground {
     /// Level ground of `size` painted all over with the first of `terrains`, in broad daylight.
-    pub(super) fn flat(size: GroundSize, terrains: Vec<TerrainId>) -> Ground {
+    pub(super) fn flat(content: &Content, size: GroundSize, terrains: Vec<TerrainId>) -> Ground {
+        let begins = practice::where_players_begin(content);
         Ground {
             size,
             steepest_walk: UPRIGHT,
@@ -118,9 +119,12 @@ impl Ground {
             liquid_map: LiquidMap::plain(size),
             rain: RainMap::everywhere(size),
             warmth: WarmthMap::climates(size),
-            light: AreaLight::day(),
-            weather: WeatherDef::always(Weather::breezy()),
-            air: None,
+            light: begins.map_or_else(AreaLight::day, |begins| begins.light.clone()),
+            weather: begins.map_or_else(
+                || WeatherDef::always(Weather::breezy()),
+                |begins| begins.weather.get(content).clone(),
+            ),
+            air: begins.and_then(|begins| begins.air),
             left_out: Vec::new(),
         }
     }

@@ -54,7 +54,7 @@ use engine::systems::actor::BodyDef;
 use engine::systems::actor::skeleton::ClipName;
 use engine::systems::area::rain::{RainField, Shelter};
 use engine::systems::area::render::{covers_reach, view_reach};
-use engine::systems::area::scenery::{self, Eyes, SceneryPlugin, Sight};
+use engine::systems::area::scenery::{self, CloudShade, Eyes, SceneryPlugin, Sight};
 use engine::systems::area::sky::{self, Sky};
 use engine::systems::area::{self, Area, AreaDef, AreaId, Kept, Pictured, Weather, rain};
 use serde::{Deserialize, Serialize};
@@ -965,7 +965,11 @@ fn shine(world: &mut World, stood: &Stood, flashing: bool) {
     scenery::light(
         world,
         &stood.area,
-        (&stood.weather, &stood.weather.cloud_cover()),
+        (
+            &stood.weather,
+            &stood.weather.cloud_cover(),
+            CloudShade::Falls,
+        ),
         stood.weather.wind,
         daylight,
         stood.scenery,

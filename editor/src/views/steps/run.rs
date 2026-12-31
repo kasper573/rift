@@ -85,6 +85,8 @@ pub struct RunSetup {
     pub played_as: PlayedAs,
     /// The hour of the game's day it plays at.
     pub hour: HourOfDay,
+    /// The spell of weather it plays under, by its name: the first of the area's without.
+    pub spell: Option<String>,
     /// Where whoever plays stands with quests, each by its file.
     pub quests: BTreeMap<String, QuestStanding>,
     /// What they remember, each memory by its file.
@@ -101,6 +103,7 @@ impl Default for RunSetup {
             event: None,
             played_as: PlayedAs::default(),
             hour: HourOfDay::NOON,
+            spell: None,
             quests: BTreeMap::new(),
             memories: BTreeMap::new(),
             bag: BTreeMap::new(),
@@ -249,6 +252,7 @@ pub fn owner_row(content: &Content, table: &str, key: &str, pointer: &str) -> Op
 pub(crate) fn setup_of(editor: &Editor, owner: &RunOwner) -> RunSetup {
     RunSetup {
         hour: editor.views.toggles.lights.hour,
+        spell: editor.views.toggles.lights.spell().cloned(),
         ..editor.views.steps.setup_of(owner)
     }
 }
@@ -264,6 +268,7 @@ pub(crate) fn keep_on(
     ui.ctx().request_repaint();
     let project = editor.project.as_ref();
     let generation = project.map_or(0, |project| project.content_generation);
+    let clouds = editor.views.area.viewports.clouds();
     let steps = &mut editor.views.steps;
     let run = steps.run_of_mut(owner);
     if let Some(run) = run.filter(|run| run.generation == generation && run.setup == *setup) {
@@ -272,6 +277,7 @@ pub(crate) fn keep_on(
             run.over_for += dt;
         }
         if !run.unseen && !paused {
+            live::under_clouds(&mut run.world, clouds);
             run.pass_time(dt);
         }
         if paused || run.over_for < REST {
@@ -965,7 +971,14 @@ fn start_run(editor: &mut Editor, owner: &RunOwner, setup: &RunSetup) -> Result<
         daylight: ServerDaylight::Fixed,
         hour: Some(setup.hour),
     };
-    let mut world = live::sandbox(&content, area_id, RUN_SEED, clock, day);
+    let mut world = live::sandbox(
+        &content,
+        area_id,
+        RUN_SEED,
+        clock,
+        day,
+        setup.spell.as_deref(),
+    );
     world.insert_resource(FlowTrace::default());
     world.insert_resource(FlowSteering::default());
     let area = area::load(&content, area_id);

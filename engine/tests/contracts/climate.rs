@@ -4,12 +4,12 @@ use engine::core::audio::playback::SfxDef;
 use engine::core::content::gltf::{ModelTop, TOP_SIDE, Triangle};
 use engine::core::ground::{GroundSize, RainMap, WarmthMap};
 use engine::core::math::Pos;
-use engine::core::render::world::clouds::{CLOUD_TILE, CloudCover, CloudSheet, Cover};
+use engine::core::render::world::clouds::{CLOUD_TILE, CloudCover, CloudDrift, CloudSheet, Cover};
 use engine::core::time::{TimeCourse, UnixMillis};
-use engine::core::units::{Celsius, Meters, Seconds};
-use engine::systems::area::rain::{rain_at, snow_share};
+use engine::core::units::{Celsius, Degrees, Meters, Seconds};
+use engine::systems::area::rain::{drift_on_to_rain, rain_at, snow_share};
 use engine::systems::area::stages;
-use engine::systems::area::weather::Lightning;
+use engine::systems::area::weather::{Lightning, Wind};
 use engine::systems::area::{
     self, ClimateRegion, RAIN, RegionClimate, WARMTH, Weather, WeatherDef, WeatherRegion,
 };
@@ -291,6 +291,10 @@ fn rain_falls_only_from_cloud_that_holds_water_carried_downwind_as_hard_as_the_s
                 |column, _| if column < 256 { 1.0 } else { 0.0 },
             ),
         )
+        .rain("vale")
+        .edit("weather", "vale", |weather| {
+            weather["spells"] = json!([{ "name": "Wet", "rain": 1.0 }]);
+        })
         .load();
     let vale = area::load(&content, testkit::area_id(&content, "vale"));
     let mut world = World::new();
@@ -360,6 +364,42 @@ fn rain_falls_only_from_cloud_that_holds_water_carried_downwind_as_hard_as_the_s
             "under a {pour} downpour some cloud holds no water and drops none"
         );
     }
+    let gale = Weather {
+        wind: Wind {
+            direction: Degrees(90.0),
+            strength: 1.0,
+        },
+        clouds: 0.8,
+        water: 0.7,
+        rain: 1.0,
+        ..Weather::default()
+    };
+    world.insert_resource(sheet);
+    let middle = Pos::new(64.0, 192.0);
+    let share = |world: &World| {
+        let clouds = world.resource::<CloudSheet>().reading();
+        let drift = world.resource::<CloudDrift>().drift();
+        rain_at(
+            vale.whole(testkit::off()),
+            &gale,
+            &clouds,
+            drift,
+            still,
+            middle,
+        )
+    };
+    let mut dry_at_first = 0;
+    for tenth in 0..10 {
+        let drift = Vec2::splat(tenth as f32 / 10.0) * CLOUD_TILE.0 as f32;
+        world.insert_resource(CloudDrift::told(drift));
+        dry_at_first += usize::from(share(&world) == 0.0);
+        drift_on_to_rain(&mut world, vale.whole(testkit::off()), &gale, middle);
+        assert!(
+            share(&world) > 0.0,
+            "from {drift} on, the clouds bring rain"
+        );
+    }
+    assert!(dry_at_first > 0, "some had to be waited for");
 }
 
 #[test]

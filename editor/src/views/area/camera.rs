@@ -134,14 +134,15 @@ impl OrbitCamera {
         self.look_ahead_from(heights, eye);
     }
 
-    pub fn fly(&mut self, heights: HeightReads<'_>, by: DVec3) {
+    /// Goes `by` across, up and ahead. How high of the world it then stands.
+    fn fly(&mut self, heights: HeightReads<'_>, by: DVec3) -> f64 {
         self.through = None;
         let eye = self.stand_clear(heights);
         let ahead = -self.back();
         let (sin, cos) = f64::from(self.yaw.0).sin_cos();
         let right = DVec3::new(cos, 0.0, -sin);
         self.look_ahead_from(heights, eye + right * by.x + DVec3::Y * by.y + ahead * by.z);
-        self.stand_clear(heights);
+        self.stand_clear(heights).y
     }
 
     fn settle_on_ground(&mut self, area: &Area) {
@@ -195,15 +196,17 @@ impl OrbitCamera {
         self.lift = Meters(ahead.y - heights.height_at(self.target).0);
     }
 
-    /// Slides the target along the ground by `delta` metres across and away from the camera.
-    pub fn pan(&mut self, delta: DVec2) {
+    /// Goes `delta` metres across and away from the way it faces, looking the same way, at the
+    /// `height` of the world or as little over that as keeps it clear of the ground: whatever the
+    /// ground does under the far point it looks at, it goes level.
+    fn slide(&mut self, heights: HeightReads<'_>, delta: DVec2, height: f64) {
         self.through = None;
         let (sin, cos) = f64::from(self.yaw.0).sin_cos();
-        let right = DVec2::new(cos, -sin);
-        let forward = DVec2::new(-sin, -cos);
-        let moved = right * delta.x + forward * delta.y;
-        self.target = Pos::new(self.target.x + moved.x, self.target.y + moved.y);
-        self.origin = self.origin();
+        let right = DVec3::new(cos, 0.0, -sin);
+        let forward = DVec3::new(-sin, 0.0, -cos);
+        let eye = self.stand_clear(heights) + right * delta.x + forward * delta.y;
+        self.look_ahead_from(heights, eye.with_y(height));
+        self.stand_clear(heights);
     }
 
     /// Draws back by `factor` (closer under one), no farther than `farthest`.
@@ -303,7 +306,26 @@ pub(crate) struct CameraRoom<'a> {
     pub height: f32,
     pub farthest: Meters,
     pub freedom: CameraFreedom,
+    /// Whether the keys are the stage's.
+    pub keys: bool,
 }
+
+impl CameraRoom<'_> {
+    /// How far off what `camera` moves by is, which its speed goes by. Over open ground that is how
+    /// high it stands: how far off the ground it looks at lies turns with every glance.
+    fn pace(&self, camera: &OrbitCamera) -> Meters {
+        match self.freedom {
+            CameraFreedom::OverGround => {
+                let (_, over) = camera.eye(self.area.heights.at_hand());
+                Meters(over.0.max(LOWEST_PACE.0))
+            }
+            CameraFreedom::RoundAThing | CameraFreedom::FromAbove => camera.distance,
+        }
+    }
+}
+
+/// How high over the ground a camera moves as fast as one any lower.
+const LOWEST_PACE: Meters = Meters(5.0);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CameraFreedom {
@@ -315,7 +337,25 @@ pub(crate) enum CameraFreedom {
 #[derive(Default)]
 pub struct CameraHand {
     held: Option<HeldCamera>,
+    travel: Option<Travel>,
     pub speed: FlySpeed,
+}
+
+/// The way a camera is on, from the frame it sets out until it stops: as fast and as high all along
+/// it, whatever ground it passes over. Anything else that moves the camera ends it.
+struct Travel {
+    stage: egui::Id,
+    pace: Meters,
+    height: f64,
+    left: OrbitCamera,
+}
+
+/// What the pointer did to the camera this frame: whether it is the camera's rather than what lies
+/// on the stage's, and whether it carried the camera along.
+#[derive(Default)]
+struct PointerMove {
+    takes: bool,
+    goes: bool,
 }
 
 struct HeldCamera {
@@ -333,8 +373,8 @@ enum CameraMove {
     Zooms,
 }
 
-/// How many times the camera's distance from what it looks at a second of flying goes, so it is as
-/// fast to the eye close to the ground as far over it.
+/// How many times as far as what the camera moves by is off a second of moving goes, so it is as fast
+/// to the eye close to the ground as far over it.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(transparent)]
 pub struct FlySpeed(f64);
@@ -355,16 +395,19 @@ impl FlySpeed {
         self.0 = (self.0 * faster).clamp(FlySpeed::SLOWEST, FlySpeed::FASTEST);
     }
 
-    fn step(self, ui: &Ui, distance: Meters) -> f64 {
+    fn step(self, ui: &Ui, pace: Meters) -> f64 {
         let (dt, faster) = ui.input(|i| (i.stable_dt.min(0.1), EditorKey::MoveFaster.held(i)));
         let faster = if faster { FlySpeed::FASTER } else { 1.0 };
-        self.0 * faster * distance.0 * f64::from(dt)
+        self.0 * faster * pace.0 * f64::from(dt)
     }
 }
 
 impl CameraHand {
     pub(crate) fn flying_at(speed: FlySpeed) -> CameraHand {
-        CameraHand { held: None, speed }
+        CameraHand {
+            speed,
+            ..CameraHand::default()
+        }
     }
 
     pub(crate) fn is_busy(&self) -> bool {
@@ -379,9 +422,86 @@ impl CameraHand {
         room: CameraRoom<'_>,
     ) -> bool {
         self.take_hold(ui, response, room.freedom);
+        let slid = self.slide_by_keys(ui, response, camera, room);
+        let pointer = self.move_by_pointer(ui, response, camera, room);
+        if !slid
+            && !pointer.goes
+            && let Some(way) = self.travel.take_if(|way| way.stage == response.id)
+            && way.left == *camera
+            && room.freedom == CameraFreedom::OverGround
+        {
+            camera.settle_on_ground(room.area);
+        }
+        pointer.takes
+    }
+
+    /// How fast and how high `camera` goes on: as it has since it set out, or as it stands now where
+    /// it sets out.
+    fn way_on(&self, stage: egui::Id, camera: &OrbitCamera, room: CameraRoom<'_>) -> (Meters, f64) {
+        let on = (self.travel.as_ref()).filter(|way| way.stage == stage && way.left == *camera);
+        on.map_or_else(
+            || {
+                let height = { *camera }.stand_clear(room.area.heights.at_hand()).y;
+                (room.pace(camera), height)
+            },
+            |way| (way.pace, way.height),
+        )
+    }
+
+    fn went(&mut self, stage: egui::Id, camera: &OrbitCamera, (pace, height): (Meters, f64)) {
+        self.travel = Some(Travel {
+            stage,
+            pace,
+            height,
+            left: *camera,
+        });
+    }
+
+    fn slide_by_keys(
+        &mut self,
+        ui: &Ui,
+        response: &Response,
+        camera: &mut OrbitCamera,
+        room: CameraRoom<'_>,
+    ) -> bool {
+        if response.has_focus() {
+            let arrows = egui::EventFilter {
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                ..egui::EventFilter::default()
+            };
+            ui.memory_mut(|memory| memory.set_focus_lock_filter(response.id, arrows));
+        }
+        let [x, y] = ui.input(EditorKey::arrows_held);
+        if [x, y] == [0, 0] || !(room.keys || self.flies(response)) {
+            return false;
+        }
+        // The arrows would walk the keyboard on to a field, and be typed there from then on.
+        ui.memory_mut(|memory| {
+            if !memory.has_focus(response.id) {
+                memory.request_focus(response.id);
+            }
+            memory.move_focus(egui::FocusDirection::None);
+        });
+        let (pace, height) = self.way_on(response.id, camera, room);
+        let step = self.speed.step(ui, pace);
+        let by = DVec2::new(f64::from(x), -f64::from(y)).normalize() * step;
+        camera.slide(room.area.heights.at_hand(), by, height);
+        self.went(response.id, camera, (pace, height));
+        ui.ctx().request_repaint();
+        true
+    }
+
+    fn move_by_pointer(
+        &mut self,
+        ui: &Ui,
+        response: &Response,
+        camera: &mut OrbitCamera,
+        room: CameraRoom<'_>,
+    ) -> PointerMove {
         let Some(held) = self.held.as_mut().filter(|held| held.stage == response.id) else {
             self.scroll(ui, response, camera, room);
-            return false;
+            return PointerMove::default();
         };
         if !ui.input(|i| i.pointer.button_down(held.button)) {
             let (does, moved) = (held.does, held.moved);
@@ -390,13 +510,18 @@ impl CameraHand {
             {
                 camera.settle_on_ground(room.area);
             }
-            return moved;
+            return PointerMove {
+                takes: moved,
+                goes: false,
+            };
         }
+        let does = held.does;
+        let mut goes = false;
         if response.dragged() {
             held.moved = true;
             let delta = dragged(ui, response);
             let heights = room.area.heights.at_hand();
-            match held.does {
+            match does {
                 CameraMove::LooksAround => {
                     camera.look_around(heights, Vec2::new(delta.x, delta.y));
                 }
@@ -408,22 +533,30 @@ impl CameraHand {
                 CameraMove::Pans => {
                     let per_pixel = camera.metres_per_pixel(room.height);
                     let across = DVec2::new(f64::from(-delta.x), f64::from(delta.y));
-                    camera.pan(across * per_pixel);
+                    let (pace, height) = self.way_on(response.id, camera, room);
+                    camera.slide(heights, across * per_pixel, height);
+                    self.went(response.id, camera, (pace, height));
+                    goes = true;
                 }
             }
         }
-        if held.does == CameraMove::LooksAround {
+        if does == CameraMove::LooksAround {
             let way = ui.input(EditorKey::flown);
             if way != [0, 0, 0] {
-                held.moved = true;
-                let step = self.speed.step(ui, camera.distance);
+                if let Some(held) = &mut self.held {
+                    held.moved = true;
+                }
+                let (pace, _) = self.way_on(response.id, camera, room);
+                let step = self.speed.step(ui, pace);
                 let way = DVec3::from_array(way.map(f64::from)).normalize();
-                camera.fly(room.area.heights.at_hand(), way * step);
+                let height = camera.fly(room.area.heights.at_hand(), way * step);
+                self.went(response.id, camera, (pace, height));
+                goes = true;
                 ui.ctx().request_repaint();
             }
             self.speed.scroll(take_scroll(ui));
         }
-        true
+        PointerMove { takes: true, goes }
     }
 
     pub(crate) fn flies(&self, response: &Response) -> bool {
@@ -485,15 +618,6 @@ impl CameraHand {
             camera.zoom(1.0 / pinch, room.farthest);
         } else if scroll != 0.0 {
             camera.zoom((-scroll / ZOOM_PIXELS).exp2(), room.farthest);
-        }
-    }
-
-    pub(crate) fn slide_by_keys(&self, ui: &Ui, camera: &mut OrbitCamera) {
-        let [x, y] = ui.input(EditorKey::arrows_held);
-        if [x, y] != [0, 0] {
-            let step = self.speed.step(ui, camera.distance);
-            camera.pan(DVec2::new(f64::from(x), -f64::from(y)).normalize() * step);
-            ui.ctx().request_repaint();
         }
     }
 }

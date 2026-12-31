@@ -843,7 +843,12 @@ fn an_effect_of_a_prop_is_picked_and_its_colour_begins_as_the_effects() {
             "radius": 4.0,
         }],
     });
-    let game = street().vfx("bats").row("effect", "flame", flame);
+    let bats = json!([{ "play": { "effect": path("effect", "bats") } }]);
+    let game = street()
+        .vfx("bats")
+        .row("effect", "flame", flame)
+        .prop("perch", testkit::box_footprint(1.0, 1.0))
+        .edit("prop", "perch", |perch| perch["effects"] = bats.clone());
     let mut editor = support::open(game, &scratch);
     let mut page = Page::of(&mut editor, "prop", "plank");
     let before = page.file(&mut editor);
@@ -858,6 +863,7 @@ fn an_effect_of_a_prop_is_picked_and_its_colour_begins_as_the_effects() {
 
     let tint = "/effects/0/play/params/tint";
     assert!(page.drawn.rect("#ff8000").is_some(), "the effect's");
+    assert!(page.drawn.rect("Options").is_some());
     assert!(page.field(tint).mark.is_none(), "nothing to take back");
     page.type_over(&mut editor, "#ff8000", "#0000ff");
     support::settled(&mut editor);
@@ -867,6 +873,10 @@ fn an_effect_of_a_prop_is_picked_and_its_colour_begins_as_the_effects() {
     page.mark(&mut editor, tint);
     let played = &page.file(&mut editor)["effects"][0]["play"];
     assert_eq!(played["params"], Value::Null, "back to the effect's");
+
+    let page = Page::of(&mut editor, "prop", "perch");
+    assert!(page.drawn.rect("Effect").is_some(), "{:?}", page.drawn);
+    assert!(page.drawn.rect("Options").is_none(), "none to set");
 }
 
 #[test]

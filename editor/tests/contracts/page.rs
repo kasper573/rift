@@ -487,6 +487,24 @@ impl TallPage {
         self.click(editor, self.drawn.at(text));
     }
 
+    pub fn hold(&mut self, editor: &mut Editor, held: Key, down: bool) {
+        let event = egui::Event::Key {
+            key: held,
+            physical_key: None,
+            pressed: down,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        self.run(editor, vec![event]);
+    }
+
+    /// Where a picture that is still to come says so.
+    pub fn waiting(&self) -> egui::Rect {
+        let mut drawn = self.drawn.0.iter();
+        let waits = drawn.find(|(text, _)| text.starts_with("Loading") && text.ends_with('…'));
+        waits.expect("a picture is waited on").1
+    }
+
     pub fn field(&self, pointer: &str) -> &ShownField {
         let mut fields = self.thing.fields.iter();
         fields

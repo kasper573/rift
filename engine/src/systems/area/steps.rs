@@ -243,6 +243,7 @@ pub struct EffectPlay {
     #[schemars(extend("default" = VfxPart::default()))]
     pub part: Option<VfxPart>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(title = "Options")]
     #[schemars(transform = SchemaMark::ParamsOf.with("effect"))]
     pub params: BTreeMap<String, PlayParam>,
 }

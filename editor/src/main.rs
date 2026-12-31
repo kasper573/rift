@@ -120,6 +120,7 @@ fn main() -> AppExit {
     .add_plugins((WorldScenePlugin, VfxRenderPlugin, SceneryPlugin))
     .add_plugins((StagePlugin, PortraitPlugin, MirrorPlugin))
     .add_plugins(VideoBudgetPlugin(editor::budget::editor))
+    .add_plugins(engine::systems::area::practice::hold_tiles)
     .add_plugins(EditorPlugin { launch })
     .add_plugins(jobs::FramesOnOneThread);
     jobs::run(&mut app)

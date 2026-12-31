@@ -476,14 +476,29 @@ fn stretch_asked_for(editor: &Editor) -> (f32, f32) {
     (asked.rained, snow)
 }
 
-/// A terrain's preview lies dry, soaked or under snow as picked, and its stage is asked for the
-/// stretch so: under snow it is the stretch in air that freezes, which the stage shows in place of
-/// the mild one it showed before. Only what the weather the terrain is shown under can show is
-/// offered.
+/// A terrain's preview is shown under the weathers of the ground it is painted on, that where
+/// players begin before any other, soaked by the
+/// rain that falls and, in air asked to freeze, covered by the snow it falls as: only the weathers
+/// that may come in the air it is shown in are offered, and no frost where there is no snow.
 #[test]
-fn a_terrains_preview_lies_dry_soaked_or_under_snow_as_picked_where_its_weather_can_show_it() {
+fn a_terrains_preview_lies_as_the_weather_picked_leaves_it_and_under_snow_where_it_freezes() {
     let heath = EditorPage::for_row(TerrainDef::TABLE, &path(TerrainDef::TABLE, HEATH));
-    let snowing = heathland().rain(AREA).edit("weather", AREA, |weather| {
+    let raining = || {
+        let game = heathland().area("lobby", &Map::open(16, 16), json!([]));
+        let game = game.edit("area", "lobby", |lobby| {
+            lobby["terrains"]["2"] = json!(path(TerrainDef::TABLE, HEATH));
+        });
+        let game = game.rain(AREA).air(AREA, 10.0, 0.0);
+        game.edit("weather", AREA, |weather| {
+            weather["spells"] = json!([
+                { "name": "Clear" },
+                { "name": "Downpour", "clouds": 1.0, "water": 1.0, "rain": 0.8 },
+                { "name": "Blizzard", "clouds": 1.0, "water": 1.0, "rain": 1.0,
+                  "only_where": { "warmth": [null, -5.0] } },
+            ]);
+        })
+    };
+    let snowing = raining().edit("weather", AREA, |weather| {
         weather["snow"] = json!({
             "drawn_by": { "shader": path("shader", "falling") },
             "shells": [4.0], "below": 0.0, "mixes": 2.0, "settles": 60.0, "melts": 60.0,
@@ -493,37 +508,27 @@ fn a_terrains_preview_lies_dry_soaked_or_under_snow_as_picked_where_its_weather_
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(snowing, &scratch);
     let mut page = TallPage::of(&mut editor, heath.clone());
-    assert_eq!(way(&page).name, "dry");
-    assert_eq!(stretch_asked_for(&editor), (0.0, 0.0));
+    assert_eq!(way(&page).name, "Clear");
+    assert_eq!(stretch_asked_for(&editor), (0.0, 0.0), "dry");
+    page.click(&mut editor, way(&page).rect.center());
+    assert!(page.drawn.rect("Blizzard").is_none(), "never so cold there");
+    page.click(&mut editor, page.drawn.choice("Downpour"));
+    assert_eq!(stretch_asked_for(&editor), (0.8, 0.0), "soaked");
 
-    pick_way(&mut page, &mut editor, "wet");
+    let freezing = page.drawn.at("Freezing");
+    let ticks = egui::pos2(way(&page).rect.left() + 8.0, freezing.y);
+    page.click(&mut editor, ticks);
     assert_eq!(
         stretch_asked_for(&editor),
-        (1.0, 0.0),
-        "soaked, in mild air"
-    );
-
-    pick_way(&mut page, &mut editor, "snowed on");
-    assert_eq!(
-        stretch_asked_for(&editor),
-        (1.0, 1.0),
+        (0.8, 1.0),
         "the same fall as snow"
     );
+    pick_way(&mut page, &mut editor, "Blizzard");
+    assert_eq!(stretch_asked_for(&editor), (1.0, 1.0));
 
-    pick_way(&mut page, &mut editor, "dry");
-    assert_eq!(
-        stretch_asked_for(&editor),
-        (0.0, 0.0),
-        "the mild stretch again"
-    );
-
-    for (game, wet) in [(heathland().rain(AREA), true), (heathland(), false)] {
-        let scratch = tempfile::tempdir().expect("scratch");
-        let mut editor = support::open(game, &scratch);
-        let mut page = TallPage::of(&mut editor, heath.clone());
-        assert_eq!(way(&page).name, "dry");
-        page.click(&mut editor, way(&page).rect.center());
-        let offers = |name: &str| page.drawn.rect(name).is_some();
-        assert_eq!([offers("wet"), offers("snowed on")], [wet, false]);
-    }
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(raining(), &scratch);
+    let page = TallPage::of(&mut editor, heath);
+    assert_eq!(way(&page).name, "Clear");
+    assert!(page.drawn.rect("Freezing").is_none(), "no snow to see");
 }

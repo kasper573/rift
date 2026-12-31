@@ -42,17 +42,26 @@ pub const GROUND_PICTURE: u32 = 512;
 /// ground.
 const SHARPNESS: u16 = 16;
 
-/// How one terrain paints the ground: its colour, the picture laid over it, if any, repeating
-/// every `tile` metres, its shades multiplied into the colour, how its colour strays in broad
+/// How one terrain paints the ground: its colour, the picture laid over it, if any, its shades
+/// multiplied into the colour, how its colour strays in broad
 /// patches, how it looks soaked, if rain or a shoreline wets it, and how much of itself it gives
 /// the liquid over it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroundLayer {
     pub color: LinearRgba,
-    pub picture: Option<(PictureFile, Meters)>,
+    pub picture: Option<LaidPicture>,
     pub mottle: Option<Mottle>,
     pub wet: Option<WetLook>,
     pub silt: f32,
+}
+
+/// A picture laid over the ground, repeating every `tile` metres: in one unbroken pattern where it
+/// is `patterned`, else shifted from place to place so its repeat shows nowhere.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LaidPicture {
+    pub file: PictureFile,
+    pub tile: Meters,
+    pub patterned: bool,
 }
 
 /// A picture by the file it is read from, and what the file holds.
@@ -130,7 +139,7 @@ impl PicturePlaces {
 
     fn place(&self, layer: &GroundLayer) -> Option<u32> {
         match &layer.picture {
-            Some((picture, _)) => self.places.get(picture).copied(),
+            Some(picture) => self.places.get(&picture.file).copied(),
             None => Some(0),
         }
     }
@@ -296,7 +305,7 @@ impl GroundPictures {
 fn pictures_of(layers: &[GroundLayer]) -> impl Iterator<Item = &PictureFile> {
     layers
         .iter()
-        .filter_map(|layer| Some(&layer.picture.as_ref()?.0))
+        .filter_map(|layer| Some(&layer.picture.as_ref()?.file))
 }
 
 /// Stacks every waiting ground's pictures once all of them are in hand: each scaled on a task of
@@ -429,14 +438,14 @@ fn phased(mut layers: Image, origin: &RenderOrigin) -> Image {
 }
 
 /// Each layer's colour and tile in the first row; the place of its picture in the stack, its silt
-/// and its mottle's width and strength in the second; how it looks soaked in the third; and the
-/// fourth and fifth rows for [`phased`] to fill.
+/// and its mottle's width and strength in the second; how it looks soaked, and whether its
+/// picture is patterned, in the third; and the fourth and fifth rows for [`phased`] to fill.
 fn layers_image(layers: &[GroundLayer], places: &[u32]) -> Image {
     let looks = layers.iter().map(|layer| {
         let tile = layer
             .picture
             .as_ref()
-            .map_or(1.0, |(_, tile)| tile.0 as f32);
+            .map_or(1.0, |picture| picture.tile.0 as f32);
         [layer.color.red, layer.color.green, layer.color.blue, tile]
     });
     let places = places.iter().zip(layers).map(|(&place, layer)| {
@@ -445,9 +454,14 @@ fn layers_image(layers: &[GroundLayer], places: &[u32]) -> Image {
         });
         [place as f32, layer.silt, across, strength]
     });
-    let soaked = layers.iter().map(|layer| match layer.wet {
-        Some(wet) => [wet.darkening, wet.roughness, 1.0, 0.0],
-        None => [1.0, 1.0, 0.0, 0.0],
+    let soaked = layers.iter().map(|layer| {
+        let picture = layer.picture.as_ref();
+        let patterned = picture.is_some_and(|picture| picture.patterned);
+        let patterned = f32::from(u8::from(patterned));
+        match layer.wet {
+            Some(wet) => [wet.darkening, wet.roughness, 1.0, patterned],
+            None => [1.0, 1.0, 0.0, patterned],
+        }
     });
     let phases = layers.iter().map(|_| [0.0; 4]);
     let mottles = layers.iter().map(|_| [0.0; 4]);

@@ -277,6 +277,7 @@ pub struct PlayVfx {
     pub part: VfxPart,
     /// What of the effect is set here, of what it lets others set.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(title = "Options")]
     #[schemars(transform = SchemaMark::ParamsOf.with("effect"))]
     pub params: BTreeMap<String, VfxArg>,
     /// Goes on once the effect lands: when its last layer that travels its path arrives, or, with

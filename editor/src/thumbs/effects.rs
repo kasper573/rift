@@ -19,6 +19,7 @@ use crate::project::files::FileStamp;
 use crate::project::{Project, ProjectFiles};
 use crate::row_form::preview::starting_body;
 use crate::stage::{self, PosedVfx};
+use crate::views::area::viewport::ViewClouds;
 use crate::views::stage as view_stage;
 use crate::views::vfx::PlayedOnKind;
 
@@ -159,7 +160,12 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
         .shot(editor, &content, id)
         .map(|shot| view_stage::StageShot { camera, ..shot });
     if let Some(shot) = shot {
-        view_stage::ask(editor, VIEW, ([SIZE, SIZE], 1.0), shot);
+        view_stage::ask(
+            editor,
+            VIEW,
+            ([SIZE, SIZE], 1.0),
+            (shot, ViewClouds::LeftOut),
+        );
         editor.form.thumbnails.renders.effects.drawing = Some(drawing);
     } else {
         drawing.give_up(world);

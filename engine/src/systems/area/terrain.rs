@@ -77,6 +77,11 @@ pub struct GroundPicture {
     pub image: ImageRef,
     /// How far the picture runs before it repeats.
     pub tile: Meters,
+    /// Whether the picture lies in one unbroken pattern, as paving or planks do; its repeat is
+    /// hidden without.
+    #[schemars(title = "Unbroken pattern", extend("default" = false))]
+    #[serde(default, skip_serializing_if = "serial::is_false")]
+    pub patterned: bool,
 }
 
 /// How far a ground's picture may stretch before it repeats.

@@ -41,11 +41,15 @@ pub enum Pictured {
     Built(BuiltKind),
 }
 
+/// How much colder than what falls turns to snow a freezing stretch lies: cold enough for the
+/// weathers that come only in hard frost.
+const HARD_FROST: Celsius = Celsius(10.0);
+
 /// The air over a pictured stretch of terrain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PicturedAir {
-    /// Warm enough for nothing to freeze and for all that falls there to fall as rain.
-    Mild,
+    /// The air where players begin.
+    Usual,
     /// Cold enough for all that falls there to fall as snow, where its weather has snow.
     Freezing,
 }
@@ -120,7 +124,7 @@ pub fn pictured_beds(content: &Content, liquid: LiquidId) -> Vec<TerrainId> {
         }
     }
     if beds.is_empty() {
-        beds.extend(PracticeGround::of(content).map(|ground| ground.tiles[0]));
+        beds.extend(PracticeGround::of(content).map(|ground| ground.tiles));
     }
     beds.truncate(MAX_TERRAINS);
     beds
@@ -260,18 +264,12 @@ pub fn picture(
             return picture(content, Pictured::Area(practice?.area), kept, off);
         }
         Pictured::Group(id) => {
-            let ground = Ground {
-                paint: practice::tiled(GROUP_STAGE),
-                ..Ground::flat(GROUP_STAGE, practice?.tiles.to_vec())
-            };
+            let ground = Ground::flat(content, GROUP_STAGE, vec![practice?.tiles]);
             let flattening = group::flatten_group(content, id, GROUP_FOOT, keep, &mut errors);
             (ground, flattening)
         }
         Pictured::Weather(id) => {
-            let mut ground = Ground {
-                paint: practice::tiled(PRACTICE_SIZE),
-                ..Ground::flat(PRACTICE_SIZE, practice?.tiles.to_vec())
-            };
+            let mut ground = Ground::flat(content, PRACTICE_SIZE, vec![practice?.tiles]);
             if let Some(under) = content
                 .table::<AreaDef>()
                 .rows()
@@ -314,7 +312,7 @@ pub fn picture(
                 }),
                 paint: PaintMap::from_fn(size, |_, row| (row / band).min(last) as u8),
                 liquid: LiquidSurface::from_fn(size, relief, |_, _| Meters(0.0)),
-                ..Ground::flat(size, beds)
+                ..Ground::flat(content, size, beds)
             };
             if let Some(area) = lit_as {
                 ground.lit_as(content, area);
@@ -326,17 +324,18 @@ pub fn picture(
             )
         }
         Pictured::Terrain(terrain, air) => {
-            let mut ground = Ground::flat(TERRAIN_STAGE, vec![terrain]);
+            let mut ground = Ground::flat(content, TERRAIN_STAGE, vec![terrain]);
             if let Some(area) = under_the_sky(content, painting(content, terrain)) {
                 ground.lit_as(content, area);
             }
-            ground.air = match air {
-                PicturedAir::Mild => None,
-                PicturedAir::Freezing => ground.weather.snow.as_ref().map(|snow| Air {
-                    warmth: Celsius(snow.below.0 - 1.0),
+            if air == PicturedAir::Freezing
+                && let Some(snow) = &ground.weather.snow
+            {
+                ground.air = Some(Air {
+                    warmth: Celsius(snow.below.0 - HARD_FROST.0),
                     lapse: Celsius(0.0),
-                }),
-            };
+                });
+            }
             (
                 ground,
                 group::flatten_kept(content, &[], TERRAIN_STAGE.bounds(), keep, &mut errors),
@@ -355,9 +354,8 @@ pub fn picture(
                     let south = f64::from(row) / f64::from(SAMPLES_PER_METER);
                     rises.at(south)
                 }),
-                paint: practice::tiled(BUILT_STAGE),
                 liquid: LiquidSurface::dry(BUILT_STAGE, relief),
-                ..Ground::flat(BUILT_STAGE, practice?.tiles.to_vec())
+                ..Ground::flat(content, BUILT_STAGE, vec![practice?.tiles])
             };
             let sample = [scene::SceneNode::module(sample_of(content, kind))];
             let bounds = BUILT_STAGE.bounds();
@@ -365,10 +363,7 @@ pub fn picture(
             (ground, flattening)
         }
         Pictured::Prop(id) => {
-            let ground = Ground {
-                paint: practice::tiled(PRACTICE_SIZE),
-                ..Ground::flat(PRACTICE_SIZE, practice?.tiles.to_vec())
-            };
+            let ground = Ground::flat(content, PRACTICE_SIZE, vec![practice?.tiles]);
             let standing = Thing::of(id, PRACTICE_SIZE.bounds().center());
             let placed = standing.placed();
             let nodes = [scene::SceneNode::module(AreaModule::Thing(standing))];
@@ -386,11 +381,14 @@ pub fn picture(
     stood_on(content, ground, flattening, off)
 }
 
-/// The first of `areas` the sun shines on: a picture is seen at any hour of the day, and in one with
-/// no sun every hour is as dark.
+/// The one of `areas` the sun shines on that players begin in, or else the first: a picture is seen
+/// at any hour of the day, and in one with no sun every hour is as dark.
 fn under_the_sky(content: &Content, areas: impl Iterator<Item = AreaId>) -> Option<&AreaDef> {
-    let mut areas = areas.filter_map(|area| content.table::<AreaDef>().get(area));
-    areas.find(|area| area.light.sun.is_some())
+    let areas = areas.filter_map(|area| content.table::<AreaDef>().get(area));
+    let areas: Vec<&AreaDef> = areas.filter(|area| area.light.sun.is_some()).collect();
+    let begins = practice::where_players_begin(content);
+    let begins = begins.filter(|begins| areas.iter().any(|area| std::ptr::eq(*area, *begins)));
+    begins.or_else(|| areas.first().copied())
 }
 
 /// The picture of `def` as an area of `content`, though it need not be one that loaded, drawing

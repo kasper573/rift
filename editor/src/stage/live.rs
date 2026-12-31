@@ -12,7 +12,7 @@ use engine::core::math::{Offset, Pos};
 use engine::core::script::{
     Expr, FlowSteering, FlowTrace, LoweredOwners, Node, Owner, OwnerRow, condition,
 };
-use engine::core::time::{UnixMillis, UtcHour, WallClock};
+use engine::core::time::{TimeCourse, UnixMillis, UtcHour, WallClock};
 use engine::core::units::{MeterPos, Meters, Seconds, StoreyPos};
 use engine::core::vfx::VfxInstance;
 use engine::core::work::NoFrames;
@@ -20,6 +20,7 @@ use engine::systems::actor::mirror::{self, ActorShown};
 use engine::systems::actor::plate::{self, PlateLabel};
 use engine::systems::actor::{Action, Actor, ActorModel, Appearance, BodyId, LookDef};
 use engine::systems::area::practice::PracticeGround;
+use engine::systems::area::weather::ServerSky;
 use engine::systems::area::{self, AreaId, LaidModule, Place};
 use engine::systems::class::ClassDef;
 use engine::systems::combat::{self, Relation};
@@ -28,7 +29,7 @@ use engine::systems::equipment::{self, Equipment, category};
 use engine::systems::held_ground;
 use engine::systems::item::query::Holding;
 use engine::systems::item::{Inventory, ItemDef, ItemId, ItemKind, ItemStack};
-use engine::systems::launch::{ServerDay, ServerDaylight, ServerWeather};
+use engine::systems::launch::{ServerDay, ServerDaylight};
 use engine::systems::movement::Position;
 use engine::systems::notification::NotificationSent;
 use engine::systems::npc::{self, Npc, NpcDef, NpcSkill, Pack};
@@ -313,7 +314,8 @@ impl LiveWorld {
             daylight: ServerDaylight::Fixed,
             hour: Some(scenario.setup().hour),
         };
-        let mut world = sandbox(content, spawn.area, SEED, clock, day);
+        let spell = scenario.setup().spell.as_deref();
+        let mut world = sandbox(content, spawn.area, SEED, clock, day, spell);
         world.insert_resource(FlowTrace::default());
         world.insert_resource(FlowSteering::default());
         let mut onlooker = None;
@@ -377,11 +379,16 @@ impl LiveWorld {
 
     /// Goes on to `now` with its round, or with the next one in a world of its own: what a
     /// use leaves behind, such as where everyone stands by then, would have the next one shown wrong.
-    pub fn play(&mut self, content: &Content, now: UnixMillis) -> Result<(), String> {
+    pub fn play(
+        &mut self,
+        content: &Content,
+        (now, clouds): (UnixMillis, Vec2),
+    ) -> Result<(), String> {
         self.seen = now;
         if self.begins_again(now.before(self.behind)) {
             *self = LiveWorld::build(content, &self.scenario, (self.generation, now))?;
         }
+        under_clouds(&mut self.world, clouds);
         self.step(now.before(self.behind));
         Ok(())
     }
@@ -600,22 +607,25 @@ fn still_plays(world: &mut World, user: Entity, (since, now): (UnixMillis, UnixM
     shows || acting || reach::current(world, user).is_some() || using::in_use(world, user)
 }
 
-/// A server world over `content` opened on `area` as its day runs by `day`, where nobody dies
-/// and nobody has joined yet.
+/// A server world over `content` opened on `area` as its day runs by `day`, its weather held at
+/// `spell` or at its first, where nobody dies and nobody has joined yet.
 pub(crate) fn sandbox(
     content: &Content,
     area: AreaId,
     seed: u64,
     clock: WallClock,
     day: ServerDay,
+    spell: Option<&str>,
 ) -> World {
+    let weather = &area::load(content, area).weather;
+    let spell = spell.and_then(|name| weather.spell_named(name));
     let mut app = server_app(
         area,
         0,
         seed,
         clock,
         day.course(content, clock.now),
-        ServerWeather::Turning.course(clock.now),
+        TimeCourse::Held(spell.unwrap_or_default()),
         content,
     );
     app.insert_resource(SpawnRules {
@@ -624,6 +634,12 @@ pub(crate) fn sandbox(
     });
     start_server(&mut app);
     std::mem::take(app.world_mut())
+}
+
+/// Has the clouds over `world` stand as those drawn over it do, `drifted` as far, so that it rains
+/// for its scripts where it is seen to.
+pub(crate) fn under_clouds(world: &mut World, drifted: Vec2) {
+    world.resource_mut::<ServerSky>().told(drifted);
 }
 
 pub struct Joined {

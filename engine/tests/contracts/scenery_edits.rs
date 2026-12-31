@@ -25,7 +25,7 @@ use engine::core::vfx::Stage;
 use engine::core::work::{Work, WorkHold, WorkUnderWay, wait_for};
 use engine::systems::area::lighting::AreaLight;
 use engine::systems::area::prop::PROP_GLB;
-use engine::systems::area::scenery::{self, PropKinds, Restood, ShapedGround};
+use engine::systems::area::scenery::{self, CloudShade, PropKinds, Restood, ShapedGround};
 use engine::systems::area::sky::{Sky, SkyNow};
 use engine::systems::area::stages::{COVER, PROP, RAIN, SKY};
 use engine::systems::area::weather::Wind;
@@ -988,7 +988,7 @@ impl Viewed {
             scenery::light(
                 app.world_mut(),
                 &area,
-                (&weather, &weather.cloud_cover()),
+                (&weather, &weather.cloud_cover(), CloudShade::Falls),
                 Wind::default(),
                 Daylight::Fixed,
                 stood,
@@ -1493,7 +1493,7 @@ fn everything_said() -> Vec<Says> {
         (
             "terrain",
             "picture",
-            json!({ "image": "pictures/ground.png", "tile": 4.0 }),
+            json!({ "image": "pictures/ground.png", "tile": 4.0, "patterned": true }),
             Shown,
         ),
         (

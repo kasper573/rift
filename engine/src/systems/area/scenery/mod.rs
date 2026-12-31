@@ -50,7 +50,7 @@ use bevy::camera::visibility::RenderLayers;
 use bevy::ecs::component::Mutable;
 use bevy::ecs::message::MessageCursor;
 use bevy::light::atmosphere::ScatteringMedium;
-use bevy::light::{FogVolume, SunDisk};
+use bevy::light::{DirectionalLightTexture, FogVolume, SunDisk};
 use bevy::platform::collections::{HashMap, HashSet};
 use bevy::prelude::*;
 use bevy::render::storage::ShaderBuffer;
@@ -110,7 +110,7 @@ use crate::core::render::world::shine::MeshesTagged;
 use crate::core::render::world::sky::SkyRest;
 use crate::core::render::world::sky::{self, AirLight, Daylight, SkyAir, SkyLights, SunLight};
 use crate::core::render::world::sky_picture::{self, Repainted, SkyPicture};
-use crate::core::render::world::terrain::{self, GroundLayer, PictureFile};
+use crate::core::render::world::terrain::{self, GroundLayer, LaidPicture, PictureFile};
 use crate::core::render::world::{DRAWN_FRAMES_AFTER, frames_drawn};
 use crate::core::render::{CameraRig, Look, View, camera};
 use crate::core::units::StoreyPos;
@@ -1883,16 +1883,24 @@ fn parts_of(world: &World, entity: Entity) -> usize {
     })
 }
 
+/// Whether the clouds' shadows fall over the ground a scenery stands: the world has one sheet of
+/// them, so of the views drawn in a frame only those under the same clouds can lie in them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloudShade {
+    Falls,
+    LeftOut,
+}
+
 /// Lights `area` for the hour under the `weather` where the camera looks: its sun and its moon
 /// turned, whichever lights the ground the more strongly casting the shadows, the air as moist as
 /// the weather, the eye opened to how strongly they shine, its clouds covering the ground as
-/// `cover` says and carried on by its `prevailing` wind, and the ambient light, the haze and the
+/// `cover` says, their `shade` over it, and carried on by its `prevailing` wind, and the ambient light, the haze and the
 /// area's sky put on `camera`; cheap enough to do every frame. Only what comes
 /// out different is written, so what follows the light sees a change only when there is one.
 pub fn light(
     world: &mut World,
     area: &Area,
-    (weather, cover): (&Weather, &CloudCover),
+    (weather, cover, shade): (&Weather, &CloudCover, CloudShade),
     prevailing: Wind,
     daylight: Daylight,
     scenery: Scenery,
@@ -1986,16 +1994,28 @@ pub fn light(
         // origin, see it carried as far less how far into a tile the origin lies.
         let drifted = drift - origin.within(CLOUD_TILE);
         let in_field = clouds::in_field(origin.at(), drift.as_dvec2(), Vec2::ZERO);
-        world
-            .resource_mut::<CloudSheet>()
-            .cover(cover.clone(), drift.as_dvec2());
         // The clouds' shadows reach only so far and repeat past it, so they are laid round the
         // eye, wherever in the area it is.
         let middle = origin.world_point(area.size.bounds().center(), Meters(0.0));
         let over = eye.map_or(middle.xz(), |eye| eye.xz());
         let high = eye.map_or(Meters(0.0), |eye| Meters(f64::from(eye.y) - ground.0));
         let placed = lights::sun_transform(shining.elevation, shining.azimuth, over, high);
-        let cast = world.resource_mut::<CloudSheet>().lay(placed, in_field);
+        let cast = match shade {
+            CloudShade::Falls => {
+                let mut sheet = world.resource_mut::<CloudSheet>();
+                sheet.cover(cover.clone(), drift.as_dvec2());
+                let (cast, shadows) = (sheet.lay(placed, in_field), sheet.over_sun());
+                let mut sun = world.entity_mut(entity);
+                if !sun.contains::<DirectionalLightTexture>() {
+                    sun.insert(shadows);
+                }
+                cast
+            }
+            CloudShade::LeftOut => {
+                world.entity_mut(entity).remove::<DirectionalLightTexture>();
+                placed
+            }
+        };
         if let Some(mut transform) = world.get_mut::<Transform>(entity) {
             transform.set_if_neq(cast);
         }
@@ -2995,7 +3015,11 @@ fn terrain_layers(content: &Content, terrains: &[TerrainId]) -> Vec<GroundLayer>
                 picture: def.picture.as_ref().and_then(|picture| {
                     let path = picture.image.path();
                     let holds = hashes.0.get(&path)?.clone();
-                    Some((PictureFile { path, holds }, picture.tile))
+                    Some(LaidPicture {
+                        file: PictureFile { path, holds },
+                        tile: picture.tile,
+                        patterned: picture.patterned,
+                    })
                 }),
                 mottle: def.mottle,
                 wet: def.wet,

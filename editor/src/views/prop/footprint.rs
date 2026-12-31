@@ -47,12 +47,14 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, size: Ve
     let view_key = format!("prop-top:{key}");
     stage::show_picture(editor, ui, &painter, rect, &view_key);
     let bounds = super::model_bounds(editor, key);
+    let keys = stage::has_keys(editor, ui, &response);
     let view = editor.views.prop.views.view_mut(key);
     let room = CameraRoom {
         area: &picture.area,
         height: rect.height(),
         farthest: camera::STAGE_FARTHEST,
         freedom: CameraFreedom::FromAbove,
+        keys,
     };
     (editor.views.camera).navigate(ui, &response, &mut view.top, room);
     view.top.top_down();

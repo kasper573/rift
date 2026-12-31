@@ -51,7 +51,9 @@ use engine::core::vfx::Stage;
 use engine::core::vfx::render::VfxRenderPlugin;
 use engine::core::work::wait_for;
 use engine::systems::area::rain::{RainField, Shelter};
-use engine::systems::area::scenery::{self, Eyes, Restood, SceneryPlugin, ShowsProp, Sight};
+use engine::systems::area::scenery::{
+    self, CloudShade, Eyes, Restood, SceneryPlugin, ShowsProp, Sight,
+};
 use engine::systems::area::sky::SkyNow;
 use engine::systems::area::{self, Area, PropDef};
 use noise::{Fbm, MultiFractal, NoiseFn, Perlin, RidgedMulti};
@@ -2211,7 +2213,7 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
         scenery::light(
             world,
             &lit,
-            (&weather, &weather.cloud_cover()),
+            (&weather, &weather.cloud_cover(), CloudShade::Falls),
             weather.wind,
             Daylight::Fixed,
             stood,

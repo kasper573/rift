@@ -106,7 +106,7 @@ pub(super) fn scene(content: &Content) -> (World, Place) {
         now: NOON,
         reset: UtcHour::MIDNIGHT,
     };
-    let world = live::sandbox(content, spawn.area, SEED, clock, ServerDay::TURNING);
+    let world = live::sandbox(content, spawn.area, SEED, clock, ServerDay::TURNING, None);
     (world, spawn)
 }
 

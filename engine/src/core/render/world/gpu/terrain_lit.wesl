@@ -18,7 +18,7 @@ import engine::core::render::world::shade::{caster_way, lighting};
 
 // The terrains' pictures as one stack; for each terrain its colour and tile in the first row of
 // `layers`, its picture's place in the stack in the second, with how wide its mottle's patches lie,
-// in metres, and how strong, how it looks soaked in the third, in the fourth how far into a
+// in metres, and how strong, how it looks soaked and whether its picture is patterned in the third, in the fourth how far into a
 // stretch of its pictures' cells the view's origin lies, in tiles, and how many tiles the stretch
 // spans, and in the fifth how far into its mottle lattice's repeat the origin lies, in patches,
 // and how many patches the repeat spans;
@@ -307,7 +307,8 @@ fn terrain_look(terrain: i32, faces: Faces) -> Laid {
     let look = textureLoad(layers, vec2<i32>(terrain, 0), 0);
     let placed = textureLoad(layers, vec2<i32>(terrain, 1), 0);
     let picture = i32(placed.r);
-    let wet = textureLoad(layers, vec2<i32>(terrain, 2), 0).xyz;
+    let soaked = textureLoad(layers, vec2<i32>(terrain, 2), 0);
+    let patterned = soaked.w > 0.0;
     let stretch = textureLoad(layers, vec2<i32>(terrain, 3), 0);
     let mottle = textureLoad(layers, vec2<i32>(terrain, 4), 0);
     let cell = stretch.z / STRETCH_CELLS;
@@ -315,12 +316,12 @@ fn terrain_look(terrain: i32, faces: Faces) -> Laid {
     var shown = vec3<f32>(0.0);
     if faces.top_share > 0.0 {
         shown += faces.top_share
-            * unrepeated(picture, top_tiles, cell, faces.top_across / look.w, faces.top_down / look.w);
+            * pictured(picture, patterned, top_tiles, cell, faces.top_across / look.w, faces.top_down / look.w);
     }
     if faces.side_share > 0.0 {
         let side_tiles = faces.side_at / look.w + vec2<f32>(select(stretch.y, stretch.x, faces.side_along_x), 0.0);
         shown += faces.side_share
-            * unrepeated(picture, side_tiles, cell, faces.side_across / look.w, faces.side_down / look.w);
+            * pictured(picture, patterned, side_tiles, cell, faces.side_across / look.w, faces.side_down / look.w);
     }
     var color = look.rgb * shown;
     if placed.w > 0.0 {
@@ -328,7 +329,7 @@ fn terrain_look(terrain: i32, faces: Faces) -> Laid {
         let period = u32(mottle.z);
         color *= 1.0 + placed.w * mottled(faces.top_at / placed.z + mottle.xy, period, footprint);
     }
-    return Laid(color, wet);
+    return Laid(color, soaked.xyz);
 }
 
 // How a mottle strays at `at`, in its patches, between -1 and 1: octaves of smooth value noise
@@ -370,6 +371,15 @@ fn value_noise(at: vec2<f32>, period: u32) -> f32 {
 // A draw between -1 and 1 for the lattice point `(x, y)`.
 fn lattice_draw(x: u32, y: u32) -> f32 {
     return f32(hash((x * 73856093u) ^ hash(y * 19349663u + 7u)) >> 8u) / 8388607.5 - 1.0;
+}
+
+// A picture laid over the ground at `tiles`, as `unrepeated` takes them: as it is where it is
+// `patterned`, which a shift from place to place would break.
+fn pictured(picture: i32, patterned: bool, tiles: vec2<f32>, cell: f32, across: vec2<f32>, down: vec2<f32>) -> vec3<f32> {
+    if patterned {
+        return textureSampleGrad(pictures, pictures_sampler, tiles, picture, across, down).rgb;
+    }
+    return unrepeated(picture, tiles, cell, across, down);
 }
 
 // A picture laid over the ground so its repeat shows nowhere, at `tiles`, in tiles of it, whose

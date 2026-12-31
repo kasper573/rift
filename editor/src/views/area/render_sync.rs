@@ -16,7 +16,7 @@ use engine::core::render::world::sky::Daylight;
 use engine::core::units::Meters;
 use engine::systems::area::rain::{self, FallShells, RainedRound};
 use engine::systems::area::scenery::{
-    self, IndoorLight, Restood, Scenery, ShapedGround, Sight, UntoldGround,
+    self, CloudShade, IndoorLight, Restood, Scenery, ShapedGround, Sight, UntoldGround,
 };
 use engine::systems::area::terrain::TerrainId;
 use engine::systems::area::{Area, Weather};
@@ -152,14 +152,20 @@ impl StandingScene {
     /// this frame, as the game lights what its camera sees every frame: the air, the fog and the
     /// light round the eye follow the eye wherever the camera goes, and inside a building the
     /// light is the one its kind names.
-    pub fn light(&self, world: &mut World, request: &Request, daylight: Daylight, camera: Entity) {
+    pub fn light(
+        &self,
+        world: &mut World,
+        (request, shade): (&Request, CloudShade),
+        daylight: Daylight,
+        camera: Entity,
+    ) {
         let weather = &request.weather;
         world.insert_resource(IndoorLight::default().nearer(request.indoors, 1.0));
         for stood in self.standing() {
             scenery::light(
                 world,
                 &stood.area,
-                (weather, &weather.cloud_cover()),
+                (weather, &weather.cloud_cover(), shade),
                 weather.wind,
                 daylight,
                 stood.scenery,

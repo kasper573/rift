@@ -937,6 +937,22 @@ impl ServerSky {
     pub fn drift(&self) -> Vec2 {
         self.clouds.drift()
     }
+
+    /// Has the clouds have drifted `drift` by now.
+    pub fn told(&mut self, drift: Vec2) {
+        self.clouds = CloudDrift::told(drift);
+    }
+}
+
+/// The spells of an area's weather that may come over `at`, each by its place among them and its
+/// name, that its course begins with first.
+pub fn spells_over(on: AreaReads<'_>, at: Pos<Meters>) -> Vec<(usize, &str)> {
+    let weather = &on.area().weather;
+    let region = on.weather_region(weather.region_holding(at));
+    (weather.spells.iter().enumerate())
+        .filter(|(place, _)| weather.comes_over(*place, &region))
+        .map(|(place, spell)| (place, spell.name.as_str()))
+        .collect()
 }
 
 /// Turns the sky over the world's area on to this tick: the weather at the area's middle where its

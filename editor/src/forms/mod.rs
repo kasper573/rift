@@ -1516,6 +1516,11 @@ fn sorted<'a>(
         let at = format!("{path}/{}", locate::escape(field.name));
         let category = terms.category(field.name).map(|(category, _)| category);
         let held = value.get(field.name);
+        if holding == Holding::Given
+            && !lists::may_be_given(cx, (schema, field.schema), value, held)
+        {
+            continue;
+        }
         let stands = terms.standing(cx, field, standing(cx, field, held, &at));
         let stands = match (stands, cx.terms.barred_within.get(&at)) {
             (Standing::TakenOff { .. }, Some(why)) => Standing::Barred { why: why.clone() },

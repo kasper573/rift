@@ -1933,6 +1933,32 @@ fn given_one(
     changed
 }
 
+/// Whether `field`, the values of the parameters another file declares, holds any or could: that
+/// file, named by the field of `beside` next to it, declares some.
+pub(super) fn may_be_given(
+    cx: &FormCx,
+    (around, field): (&Value, &Value),
+    beside: &Value,
+    held: Option<&Value>,
+) -> bool {
+    let holds = held
+        .and_then(Value::as_object)
+        .is_some_and(|held| !held.is_empty());
+    let declares = || {
+        let namer = SchemaMark::ParamsOf.text_on(field)?;
+        let table = schema::table_of(schema::non_null(cx.root, schema::property(around, namer)))?;
+        let owner = beside.get(namer)?.as_str()?;
+        Some(!declared_by(cx.project, table, owner).is_empty())
+    };
+    holds || declares().unwrap_or(false)
+}
+
+fn declared_by(project: &Project, table: &str, owner: &str) -> Vec<vfx::ParamSpec> {
+    vfx::ParamOwner::of_table(table)
+        .map(|kind| vfx::params_of(project, kind, owner))
+        .unwrap_or_default()
+}
+
 /// The values of the parameters another file declares, that file named by the field beside this
 /// one: every one of them there already, set or empty, and any it no longer declares said so.
 pub(super) fn given(
@@ -1952,14 +1978,10 @@ pub(super) fn given(
         .get(namer)
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let Some(table) = table.filter(|_| !owner.is_empty()) else {
-        let which = schema::title(namer).to_lowercase();
-        ui.label(face::small_faint(format!("Pick its {which} first")));
+    let Some(table) = table else {
         return FormChange::default();
     };
-    let declared = vfx::ParamOwner::of_table(table)
-        .map(|kind| vfx::params_of(cx.project, kind, owner))
-        .unwrap_or_default();
+    let declared = declared_by(cx.project, table, owner);
     if !held.is_object() {
         *held = Value::Object(Map::new());
     }
@@ -1973,12 +1995,6 @@ pub(super) fn given(
         return changed;
     };
     let filled = schema::marker(schema::resolve(cx.root, values)) == Some(SchemaMark::ParamFill);
-    if declared.is_empty() {
-        ui.label(face::small_faint(format!(
-            "{} has nothing to set",
-            name_of_thing(cx.project, owner)
-        )));
-    }
     let whose = short_name(table).to_lowercase();
     for spec in &declared {
         let at = format!("{path}/{}", locate::escape(&spec.name));

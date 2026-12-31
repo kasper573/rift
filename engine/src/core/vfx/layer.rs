@@ -78,6 +78,7 @@ pub struct ShaderLayer {
     pub fit: Option<ShaderFit>,
     /// What this layer sets of what the shader reads.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(title = "Options")]
     #[schemars(transform = SchemaMark::ParamsOf.with("shader"))]
     pub params: BTreeMap<String, ParamFill>,
     /// How it is laid over what is behind it.

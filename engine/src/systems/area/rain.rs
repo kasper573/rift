@@ -191,6 +191,61 @@ pub fn rain_at(
     weather.rain * sheet.water_under(under, weather.cover()) * on.rain_share(at)
 }
 
+/// Lets the clouds over `area` drift on to some that rain on `at`, where `weather` rains and hardly
+/// any does now: the sky a while later, for a view that shows a weather rather than waits for its
+/// rain.
+pub fn drift_on_to_rain(world: &mut World, on: AreaReads<'_>, weather: &Weather, at: Pos<Meters>) {
+    let Some(rainfall) = on
+        .area()
+        .weather
+        .rain
+        .as_ref()
+        .filter(|_| weather.rain > 0.0)
+    else {
+        return;
+    };
+    let clouds = world.resource::<CloudSheet>().reading();
+    let blowing = weather.wind.blowing();
+    let lean = rainfall.lean(blowing);
+    let cell = cell_of(at, RAIN_CELL).as_dvec2() + 0.5;
+    let middle = Pos::new(cell.x * RAIN_CELL.0, cell.y * RAIN_CELL.0);
+    let share = |drift: Vec2| rain_at(on, weather, &clouds, drift, lean, middle) / weather.rain;
+    let drift = world.resource::<CloudDrift>().drift();
+    let now = share(drift);
+    if now >= HARDLY_ANY {
+        return;
+    }
+    let way = blowing.normalize_or(Vec2::X) * RAIN_CELL.0 as f32;
+    let cells = (CLOUD_TILE.0 / RAIN_CELL.0).ceil() as usize;
+    // What drifts by on one wind is the same strip of cloud again and again, which may hold no
+    // rain: the strips beside it come by as the wind turns.
+    let rains = (0..cells * cells)
+        .map(|nth| {
+            let (aside, along) = ((nth / cells) as f32, (nth % cells + 1) as f32);
+            let later = drift + way * along + way.perp() * aside;
+            (later, share(later))
+        })
+        .try_fold((drift, now), |best, next| {
+            let best = if next.1 > best.1 { next } else { best };
+            if best.1 >= GOOD_SHARE {
+                Err(best)
+            } else {
+                Ok(best)
+            }
+        });
+    let (Ok((rains, share)) | Err((rains, share))) = rains;
+    if share > now * WORTH_THE_WHILE {
+        world.insert_resource(CloudDrift::told(rains));
+    }
+}
+
+/// The shares of a weather's rain that hardly count as it raining, and that do.
+const HARDLY_ANY: f32 = 0.2;
+const GOOD_SHARE: f32 = 0.6;
+/// How many times as hard it must rain elsewhere for the clouds to be moved, where no cloud of a
+/// weather holds a good share.
+const WORTH_THE_WHILE: f32 = 2.0;
+
 /// How much of what falls at `at` in `area` falls as snow, 0 none to 1 all of it, by how warm the
 /// air lies there.
 pub fn snow_share(on: AreaReads<'_>, at: Pos<Meters>) -> f32 {

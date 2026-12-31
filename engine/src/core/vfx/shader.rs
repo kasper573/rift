@@ -84,6 +84,7 @@ pub struct ShaderUse {
     pub shader: VfxShaderId,
     /// The values the shader is filled with. What is left out keeps what the shader says.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(title = "Options")]
     #[schemars(transform = SchemaMark::ParamsOf.with("shader"))]
     pub params: BTreeMap<String, ParamValue>,
 }

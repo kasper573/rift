@@ -112,7 +112,7 @@ use self::render_sync::StagePick;
 use self::scene_map::{Footing, MapBefore, Mark, SceneMap};
 use self::show::ShowTick;
 use self::sky_marks::SkyMarks;
-use self::viewport::{Ghost, PicturedOf, Request, StrokeTerrain, Viewports};
+use self::viewport::{Ghost, PicturedOf, Request, StrokeTerrain, ViewClouds, Viewports};
 use crate::app::Editor;
 use crate::doc::{DocModule, HeldNode, HeldPlace, HeldValue, NodeId, SceneDoc, Unplaced};
 use crate::keymap::EditorKey;
@@ -1265,6 +1265,7 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         weather,
         hour,
         rained: weather.rain,
+        clouds: ViewClouds::AsTheyDrift,
         content: frame.content.clone(),
         stroke,
         paints,

@@ -16,6 +16,7 @@ use editor::project::watch::FolderChange;
 use editor::stage::live::{LiveShown, LiveWorld};
 use editor::stage::{PlayedAs, Scenario};
 use editor::tabs::EditorPage;
+use editor::views::area::viewport::{Request, ViewClouds};
 use editor::views::steps::run::RunSetup;
 use engine::core::assets::SyncedAssetReader;
 use engine::core::audio::playback::SfxPlugin;
@@ -36,12 +37,17 @@ use engine::systems::actor::mirror::MirrorPlugin;
 use engine::systems::actor::portrait::PortraitPlugin;
 use engine::systems::area::AreaDef;
 use engine::systems::area::practice::with_practice_ground;
+use engine::systems::area::prop::PropDef;
 use engine::systems::area::scenery::SceneryPlugin;
 use engine::systems::budgets::VideoBudgetPlugin;
+use engine::systems::liquid::LiquidDef;
+use engine::systems::npc::NpcDef;
 use engine::systems::skill::{SkillDef, SkillId};
 use engine::systems::status::{StatusEffectDef, StatusEffectId};
 use serde_json::{Value, json};
 use testkit::{Game, chain, path};
+
+use ui::egui::{self, Key};
 
 use crate::page::TallPage;
 use crate::support;
@@ -63,7 +69,8 @@ fn played(
     let shown = (0..frames)
         .map(|_| {
             now = now.after(FRAME);
-            live.play(content, now).expect("the scene is set again");
+            live.play(content, (now, Vec2::ZERO))
+                .expect("the scene is set again");
             live.shown()
         })
         .collect();
@@ -150,6 +157,80 @@ fn who_bears_a_status_is_asked_once() {
     );
 }
 
+/// Every thing shown in 3D stands under a weather of the game's own, picked of the spells that come
+/// where players begin: rain where that spell rains, under clouds that let it fall, for the scripts
+/// a preview plays as for the eye. The arrows move its camera, pointed at or clicked, though
+/// something else had the keyboard.
+#[test]
+fn every_preview_rains_as_its_weather_does_and_moves_its_camera_by_the_arrows() {
+    let game = game()
+        .prop("barrel", testkit::box_footprint(1.0, 1.0))
+        .npc("wolf", 10.0, json!({}))
+        .pond()
+        .rain(support::AREA)
+        .air(support::AREA, 10.0, 0.0)
+        .edit("weather", support::AREA, |weather| {
+            weather["spells"] = json!([
+                { "name": "Clear" },
+                { "name": "Downpour", "clouds": 1.0, "water": 1.0, "rain": 0.8 },
+                { "name": "Blizzard", "clouds": 1.0, "water": 1.0, "rain": 0.8,
+                  "only_where": { "warmth": [null, -5.0] } },
+            ]);
+        });
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(game, &scratch);
+    editor.views.now = Some(START);
+    for (table, name) in [
+        (StatusEffectDef::TABLE, "blessed"),
+        (NpcDef::TABLE, "wolf"),
+        (BodyDef::TABLE, "hero"),
+        (PropDef::TABLE, "barrel"),
+        (LiquidDef::TABLE, testkit::POND),
+    ] {
+        let of = EditorPage::for_row(table, &path(table, name));
+        let mut page = TallPage::of(&mut editor, of);
+        assert_eq!(seen(&editor).weather.rain, 0.0, "{name}: clear at first");
+        page.click_on(&mut editor, "Clear");
+        assert!(page.drawn.rect("Blizzard").is_none(), "never so cold there");
+        page.click(&mut editor, page.drawn.choice("Downpour"));
+        let shown = seen(&editor);
+        assert_eq!(shown.weather.rain, 0.8, "{name}");
+        assert!(shown.picture.area.weather.rain.is_some(), "{name} can rain");
+        assert_eq!(shown.clouds, ViewClouds::Sought, "{name}");
+
+        let stage = page.waiting().center();
+        for clicked in [false, true] {
+            if clicked {
+                page.click_on(&mut editor, "Preview");
+                page.click(&mut editor, stage);
+            }
+            for (key, along) in [(Key::ArrowUp, 1.0), (Key::ArrowDown, -1.0)] {
+                let stood = seen(&editor).camera;
+                page.run(&mut editor, vec![egui::Event::PointerMoved(stage)]);
+                page.hold(&mut editor, key, true);
+                for _ in 0..3 {
+                    page.run(&mut editor, Vec::new());
+                }
+                page.hold(&mut editor, key, false);
+                let went = seen(&editor).camera.target - stood.target;
+                let (sin, cos) = f64::from(stood.yaw.0).sin_cos();
+                let ahead = -went.x * sin - went.y * cos;
+                assert!(ahead * along > 0.1, "{name} clicked {clicked}: {went:?}");
+            }
+        }
+        page.click_on(&mut editor, "Downpour");
+        page.click(&mut editor, page.drawn.choice("Clear"));
+    }
+}
+
+/// The stage of the preview drawn last, rather than one that looks straight down on an outline.
+fn seen(editor: &Editor) -> &Request {
+    let mut asked = editor.views.area.viewports.asked().iter().rev();
+    asked
+        .find(|asked| asked.clouds == ViewClouds::Sought && asked.camera.pitch.0 < 1.5)
+        .expect("a stage")
+}
+
 #[test]
 fn what_players_read_of_a_skill_stands_after_all_that_works_its_preview() {
     let does =
@@ -163,7 +244,7 @@ fn what_players_read_of_a_skill_stands_after_all_that_works_its_preview() {
     let mut editor = support::open(game().row("skill", "trick", skill), &scratch);
     let of = EditorPage::for_row(SkillDef::TABLE, &path("skill", "trick"));
     let page = TallPage::of(&mut editor, of);
-    let down = ["Preview", "Pause", "Weather", "Players will read"];
+    let down = ["Preview", "Pause", "Players will read"];
     let down = down.map(|part| page.drawn.at(part).y);
     assert!(down.is_sorted(), "{down:?}");
 }
@@ -327,7 +408,7 @@ fn a_paused_preview_goes_on_from_where_it_stood() {
     };
     let aimed_at = |live: &mut LiveWorld, mut now: UnixMillis| loop {
         now = now.after(FRAME);
-        live.play(&content, now).expect("it goes on");
+        live.play(&content, (now, Vec2::ZERO)).expect("it goes on");
         if !live.shown().effects.is_empty() {
             return now;
         }
@@ -337,7 +418,8 @@ fn a_paused_preview_goes_on_from_where_it_stood() {
     let later = now.after(Seconds(60.0));
     live.hold(later);
     assert_eq!(stood(&mut live), before);
-    live.play(&content, later.after(FRAME)).expect("it goes on");
+    live.play(&content, (later.after(FRAME), Vec2::ZERO))
+        .expect("it goes on");
     let (after, aims) = stood(&mut live);
     assert_eq!(aims, before.1, "still in the same round");
     let far = (before.0.iter().zip(&after)).map(|(before, after)| before.distance_to(*after));

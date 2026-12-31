@@ -34,6 +34,7 @@ use ui::egui::{Response, Sense, Vec2};
 use super::area::camera::{self, AreaCanvas, CameraFreedom, CameraRoom, LENS, OrbitCamera, PITCH};
 use super::area::viewport::{
     AlwaysShows, Ghost, PlayedEffect, Request, StageClip, StageLayers, StandingActor, StandingProp,
+    ViewClouds,
 };
 use crate::app::Editor;
 use crate::project::Project;
@@ -258,13 +259,22 @@ pub fn turntable(
         height: rect.height(),
         farthest: camera::STAGE_FARTHEST,
         freedom: CameraFreedom::RoundAThing,
+        keys: has_keys(editor, ui, &response),
     };
-    (editor.views.camera).navigate(ui, &response, &mut state.camera, room);
+    let mut camera = state.camera;
+    camera.target += state.following;
+    let stood = camera;
+    (editor.views.camera).navigate(ui, &response, &mut camera, room);
+    if camera != stood {
+        state.camera = camera;
+        state.camera.target -= state.following;
+    }
     let toggles = &mut editor.views.toggles;
     if response.double_clicked() {
         state.camera.target = state.home.target;
         state.camera.lift = state.home.lift;
     }
+    toggles.lights.offer(&picture.area, camera.target);
     mute_button(ui, rect, toggles);
     let mut camera = state.camera;
     camera.target += state.following;
@@ -277,6 +287,19 @@ pub fn turntable(
         picture,
         whole,
     })
+}
+
+/// Whether the keys are the stage's drawn as `response`: it was clicked last, or the pointer is over
+/// it and nothing else has the keyboard.
+pub(crate) fn has_keys(editor: &Editor, ui: &Ui, response: &Response) -> bool {
+    if response.clicked() || response.drag_started() {
+        response.request_focus();
+    }
+    let nothing_has = ui.memory(|memory| memory.focused().is_none());
+    let interrupted = ui.ctx().text_edit_focused()
+        || !editor.dialogs.is_empty()
+        || egui::Popup::is_any_open(ui.ctx());
+    (response.has_focus() || response.hovered() && nothing_has) && !interrupted
 }
 
 impl Turntable {
@@ -579,16 +602,17 @@ pub fn request(editor: &mut Editor, ui: &Ui, view_key: &str, rect: Rect, shot: S
     let pixels_per_point = ui.ctx().pixels_per_point();
     let size =
         [rect.width(), rect.height()].map(|side| (side * pixels_per_point).round().max(1.0) as u32);
-    ask(editor, view_key, (size, pixels_per_point), shot);
+    let clouds = ViewClouds::Sought;
+    ask(editor, view_key, (size, pixels_per_point), (shot, clouds));
 }
 
 /// Asks the viewport `view_key` to draw `shot` next frame, `size` pixels large with so many to a
-/// point.
+/// point, under `clouds`.
 pub(crate) fn ask(
     editor: &mut Editor,
     view_key: &str,
     (size, pixels_per_point): ([u32; 2], f32),
-    shot: StageShot,
+    (shot, clouds): (StageShot, ViewClouds),
 ) {
     let StageShot {
         camera,
@@ -621,6 +645,7 @@ pub(crate) fn ask(
         weather,
         hour: lit.hour,
         rained: lit.rained.unwrap_or(weather.rain),
+        clouds,
         picture,
         content,
         stroke: None,

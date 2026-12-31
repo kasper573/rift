@@ -8,8 +8,9 @@ use bevy::asset::AssetPlugin;
 use bevy::camera::visibility::{RenderLayers, VisibilityPlugin};
 use bevy::gltf::{Gltf, GltfPlugin};
 use bevy::image::{CompressedImageFormatSupport, CompressedImageFormats, ImageLoader};
-use bevy::light::CascadeShadowConfig;
 use bevy::light::atmosphere::ScatteringMedium;
+use bevy::light::{CascadeShadowConfig, DirectionalLightTexture};
+use bevy::math::DVec2;
 use bevy::prelude::*;
 use bevy::shader::{Shader, ShaderLoader};
 use bevy::world_serialization::WorldSerializationPlugin;
@@ -18,17 +19,19 @@ use engine::core::ground::{self, Heightfield, PaintMap};
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::render::camera::{self, Lens};
 use engine::core::render::video::{PropDetail, ShadowQuality, VideoPreferences};
+use engine::core::render::world::clouds::CloudSheet;
 use engine::core::render::world::cover::CoverMaterial;
 use engine::core::render::world::gpu::clipmap::GroundClipmap;
 use engine::core::render::world::lights::{self, ShadowReach};
 use engine::core::render::world::lod::{self, GRAIN_PIXELS};
+use engine::core::render::world::sky::Daylight;
 use engine::core::render::world::{self, WorldScenePlugin};
 use engine::core::render::{RenderOrigin, View};
 use engine::core::units::{Degrees, MeterSize, Meters};
 use engine::core::vfx::render::VfxMaterialsPlugin;
 use engine::core::work::{Work, wait_for};
-use engine::systems::area::scenery::{Eyes, Restood, ShapedGround, Sight};
-use engine::systems::area::{self, Area, PropDef, scenery};
+use engine::systems::area::scenery::{CloudShade, Eyes, Restood, ShapedGround, Sight};
+use engine::systems::area::{self, Area, PropDef, Weather, scenery};
 use serde_json::json;
 use testkit::{Game, Map, box_footprint, box_glb, path, plain_png};
 
@@ -224,6 +227,47 @@ pub fn settle(app: &mut App, done: impl FnMut(&mut App) -> bool) {
     for _ in 0..4 {
         app.update();
     }
+}
+
+/// A picture lit without clouds beside a view under a storm, as an editor lights a still of
+/// something for a list, leaves the storm's shadows over the view, and lies in none itself.
+#[test]
+fn a_view_lit_without_clouds_leaves_the_clouds_over_the_one_beside_it() {
+    let folder = tempfile::tempdir().expect("a scratch folder");
+    let (mut app, area) = client(housed(json!([])), folder.path());
+    let (viewed, still) = (stand(&mut app, &area), stand(&mut app, &area));
+    let eye = Transform::from_xyz(8.0, 12.0, 20.0).looking_at(Vec3::ZERO, Vec3::Y);
+    let camera = (Camera3d::default(), eye);
+    let camera = app.world_mut().spawn(camera).id();
+    let fair = Weather::breezy();
+    let storm = Weather {
+        clouds: 1.0,
+        water: 1.0,
+        ..fair
+    };
+    let mut light = |stood, weather: Weather, shade| {
+        let lit = (&weather, &weather.cloud_cover(), shade);
+        let hour = Daylight::Fixed;
+        scenery::light(
+            app.world_mut(),
+            &area,
+            lit,
+            weather.wind,
+            hour,
+            stood,
+            camera,
+        );
+        let world = app.world();
+        let sun = stood.sun.expect("a sun");
+        let shaded = world.entity(sun).contains::<DirectionalLightTexture>();
+        let sheet = world.resource::<CloudSheet>();
+        (shaded, sheet.shade_over(Vec3::ZERO, DVec2::ZERO))
+    };
+    let (shaded, storms) = light(viewed, storm, CloudShade::Falls);
+    assert!(shaded && storms > 0.1, "the storm shades it: {storms}");
+    assert_eq!(light(still, fair, CloudShade::LeftOut), (false, storms));
+    let (shaded, _) = light(still, fair, CloudShade::Falls);
+    assert!(shaded, "the clouds come over it once it lies under them");
 }
 
 /// A run of edits, each made while the scenery works out the one before, shows every one of them in

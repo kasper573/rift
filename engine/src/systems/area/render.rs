@@ -8,7 +8,9 @@ use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
 use bevy::tasks::futures::check_ready;
 
-use super::scenery::{self, Eyes, IndoorLight, Scenery, SceneryPlugin, ShowsProp, Sight};
+use super::scenery::{
+    self, CloudShade, Eyes, IndoorLight, Scenery, SceneryPlugin, ShowsProp, Sight,
+};
 use super::shown_weather::ShownWeather;
 use super::{AreaId, AreaObject, AreaTag, PropDef, PropId, PropPlacement, character_select};
 use crate::core::content::Content;
@@ -369,7 +371,7 @@ fn light_area(
     scenery::light(
         world,
         area,
-        (weather, cover),
+        (weather, cover, CloudShade::Falls),
         prevailing,
         daylight,
         stood,

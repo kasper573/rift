@@ -144,14 +144,8 @@ impl SpellRun {
 }
 
 /// The preview of the weather at `key`: the area it was opened from, or the first that uses it,
-/// under its chosen spell, and what plays a run of its spells. All of it is one stop of the Tab key.
+/// under its chosen spell, and what plays a run of its spells, which is one stop of the Tab key.
 pub(crate) fn preview(editor: &mut Editor, ui: &mut Ui, key: &str) {
-    tab_stop::group(ui, "a weather's preview", |ui| {
-        stage_and_run(editor, ui, key);
-    });
-}
-
-fn stage_and_run(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(content) = editor.loaded() else {
         let size = crate::views::options::stage_size(ui);
         not_shown(editor, ui, key, size);
@@ -199,12 +193,14 @@ fn stage_and_run(editor: &mut Editor, ui: &mut Ui, key: &str) {
         rained: None,
     };
     let stage = stand(editor, ui, key, id, lit);
-    options::play_or_pause(editor, ui, key, true);
-    if let Some(run) = view.run.clone() {
-        let hour = &mut editor.views.toggles.lights.hour;
-        timeline(ui, key, weather, &run, (&mut view, hour));
-    }
-    options::hour_of_day(ui, &content, &mut editor.views.toggles.lights.hour);
+    tab_stop::group(ui, "a weather's run", |ui| {
+        options::play_or_pause(editor, ui, key, true);
+        if let Some(run) = view.run.clone() {
+            let hour = &mut editor.views.toggles.lights.hour;
+            timeline(ui, key, weather, &run, (&mut view, hour));
+        }
+        options::hour_of_day(ui, &content, &mut editor.views.toggles.lights.hour);
+    });
     if let Some(rect) = stage
         && shown::probed(ui.ctx())
     {

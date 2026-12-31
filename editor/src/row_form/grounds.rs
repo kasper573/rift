@@ -11,14 +11,12 @@ use engine::core::render::WorldPlace;
 use engine::core::units::{Meters, Millis, Radians};
 use engine::systems::actor::model::{ActorModel, crossed_cues};
 use engine::systems::actor::{Action, Motion, Pose};
-use engine::systems::area::weather::WeatherDef;
 use engine::systems::area::{
     self, Area, AreaReads, PICTURED_BED, PICTURED_CLARITIES, PICTURED_REACH, PICTURED_SHORE,
-    Pictured, PicturedAir, TERRAIN_STAGE, TerrainDef, Weather,
+    Pictured, PicturedAir, TERRAIN_STAGE, TerrainDef,
 };
 use engine::systems::liquid::LiquidDef;
 use engine::systems::player;
-use strum::{AsRefStr, VariantArray};
 use ui::egui::{self, Color32, Rect, Ui, Vec2};
 
 use crate::app::Editor;
@@ -29,42 +27,11 @@ use crate::views::not_shown;
 use crate::views::options;
 use crate::views::stage::{self as view_stage, StageLight, StageState, Turntable};
 
-/// How a terrain's preview lies: dry, soaked by rain, or under snow.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, VariantArray, AsRefStr)]
-pub enum TerrainLies {
-    #[default]
-    #[strum(serialize = "dry")]
-    Dry,
-    #[strum(serialize = "wet")]
-    Wet,
-    #[strum(serialize = "snowed on")]
-    SnowedOn,
-}
-
-impl TerrainLies {
-    /// Whether the weather `falls` of a terrain's stage can show it lying so.
-    fn shows_under(self, falls: &WeatherDef) -> bool {
-        match self {
-            TerrainLies::Dry => true,
-            TerrainLies::Wet => falls.rain.is_some(),
-            TerrainLies::SnowedOn => falls.rain.is_some() && falls.snow.is_some(),
-        }
-    }
-
-    /// How hard the rain fell that leaves a terrain lying so: a cloudburst soaks it through, or
-    /// covers it where the air turns it to snow.
-    fn rained(self) -> f32 {
-        match self {
-            TerrainLies::Dry => 0.0,
-            TerrainLies::Wet | TerrainLies::SnowedOn => 1.0,
-        }
-    }
-}
-
 /// What the previews of terrains and liquids keep between frames.
 #[derive(Default)]
 pub struct GroundPreview {
-    pub lies: TerrainLies,
+    /// Whether a terrain is shown in air that freezes.
+    pub freezing: bool,
     pub walker: Walker,
 }
 
@@ -79,7 +46,7 @@ pub struct Walker {
 }
 
 /// A terrain as the game draws it: forty metres of it with what grows on it at an hour of the
-/// day, dry, soaked or under snow, someone walking there.
+/// day and under a weather, in frost if asked for, someone walking there.
 pub(super) fn show_terrain(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(content) = editor.loaded() else {
         let size = options::stage_size(ui);
@@ -91,8 +58,6 @@ pub(super) fn show_terrain(editor: &mut Editor, ui: &mut Ui, key: &str) {
         not_shown(editor, ui, key, size);
         return;
     };
-    let lies = editor.views.preview.ground.lies;
-    let hour = editor.views.toggles.lights.hour;
     let view_key = format!("preview:{}/{key}", TerrainDef::TABLE);
     let middle = TERRAIN_STAGE.bounds().center();
     let seen = if terrain.get(&content).stands.is_empty() {
@@ -100,9 +65,10 @@ pub(super) fn show_terrain(editor: &mut Editor, ui: &mut Ui, key: &str) {
     } else {
         f64::from(TERRAIN_STAGE.width)
     };
-    let air = match lies {
-        TerrainLies::SnowedOn => PicturedAir::Freezing,
-        TerrainLies::Dry | TerrainLies::Wet => PicturedAir::Mild,
+    let air = if editor.views.preview.ground.freezing {
+        PicturedAir::Freezing
+    } else {
+        PicturedAir::Usual
     };
     let size = options::stage_size(ui);
     let turntable = turntable(
@@ -113,9 +79,10 @@ pub(super) fn show_terrain(editor: &mut Editor, ui: &mut Ui, key: &str) {
         looking_down_on(middle, seen),
         Pictured::Terrain(terrain, air),
     );
-    let falls = turntable
-        .as_ref()
-        .map(|turntable| turntable.canvas.area().clone());
+    let snows = turntable.as_ref().is_some_and(|turntable| {
+        let weather = &turntable.canvas.area().weather;
+        weather.rain.is_some() && weather.snow.is_some()
+    });
     let stood = turntable.map(|turntable| {
         let stops = |_: AreaReads<'_>| {
             (0..LOOP_STOPS)
@@ -124,15 +91,7 @@ pub(super) fn show_terrain(editor: &mut Editor, ui: &mut Ui, key: &str) {
                 .collect()
         };
         let rect = turntable.rect;
-        let area = turntable.canvas.area();
-        let lit = StageLight {
-            hour: Some(hour),
-            weather: Some(Weather {
-                rain: 0.0,
-                ..area.weather.first()
-            }),
-            rained: Some(lies.rained()),
-        };
+        let lit = options::light(editor, turntable.canvas.area());
         (
             rect,
             walk(
@@ -146,30 +105,12 @@ pub(super) fn show_terrain(editor: &mut Editor, ui: &mut Ui, key: &str) {
             ),
         )
     });
-    let said = format!("{} at {:02}:00", lies.as_ref(), hour.0.round() as u32 % 24);
-    plays(editor, ui, stood, (key, &said), |editor, ui| {
-        let way = lying(ui, &mut editor.views.preview.ground.lies, falls.as_deref());
-        options::hour_of_day(ui, &content, &mut editor.views.toggles.lights.hour);
-        Some(way)
+    plays(editor, ui, stood, key, |editor, ui| {
+        if snows {
+            options::tick(ui, "Freezing", &mut editor.views.preview.ground.freezing);
+        }
+        options::lights(editor, ui)
     });
-}
-
-/// Picks how a terrain's preview lies, of the ways the weather of its stage, `stage`, can show: a
-/// preview left lying otherwise lies dry.
-fn lying(ui: &mut Ui, lies: &mut TerrainLies, stage: Option<&Area>) -> ShownWay {
-    let shows = |lies: &TerrainLies| stage.is_none_or(|area| lies.shows_under(&area.weather));
-    if !shows(lies) {
-        *lies = TerrainLies::Dry;
-    }
-    let ways: Vec<(TerrainLies, String)> = (TerrainLies::VARIANTS.iter())
-        .filter(|lies| shows(lies))
-        .map(|lies| (*lies, lies.as_ref().to_owned()))
-        .collect();
-    let rect = options::pick(ui, "Weather", &ways, lies);
-    ShownWay {
-        name: lies.as_ref().to_owned(),
-        rect,
-    }
 }
 
 /// A liquid as the game draws it: over each bed it lies on in the areas that lay it, from the
@@ -259,8 +200,7 @@ pub(super) fn show_liquid(editor: &mut Editor, ui: &mut Ui, key: &str) {
         );
         stood = Some((rect, walks));
     }
-    let said = editor.views.toggles.lights.sky.as_ref().to_owned();
-    plays(editor, ui, stood, (key, &said), options::lights);
+    plays(editor, ui, stood, key, options::lights);
 }
 
 /// Stands the ground of `turntable` in the light `lit` with the game's player on it, walking the
@@ -287,19 +227,21 @@ fn walk(
     walks
 }
 
-/// The `rows` under a ground's stage. Tells the probe what the preview `stood` shows, `said` in
-/// words, and the way it is shown, which the rows pick.
+/// The `rows` under a ground's stage. Tells the probe the weather the preview `stood` shows, and
+/// the way it is shown, which the rows pick.
 fn plays(
     editor: &mut Editor,
     ui: &mut Ui,
     stood: Option<(Rect, bool)>,
-    (key, said): (&str, &str),
+    key: &str,
     rows: impl FnOnce(&mut Editor, &mut Ui) -> Option<ShownWay>,
 ) {
     let walks = stood.is_some_and(|(_, walks)| walks);
     options::play_or_pause(editor, ui, key, true);
     let walks = walks && !editor.views.toggles.is_paused(key);
     let way = rows(editor, ui);
+    let said = editor.views.toggles.lights.spell().cloned();
+    let said = said.unwrap_or_default();
     if let Some((rect, _)) = stood
         && shown::probed(ui.ctx())
     {
@@ -311,7 +253,7 @@ fn plays(
                 handles: Vec::new(),
                 pieces: Vec::new(),
                 run: Some(ShownRun {
-                    said: said.to_owned(),
+                    said,
                     running: walks,
                     way,
                 }),

@@ -23,6 +23,7 @@ use engine::core::math::{Pos, Rect, Size};
 use engine::core::render::origin::{self, OriginFrame};
 use engine::core::render::video::VideoPreferences;
 use engine::core::render::world::body::{self, Body, Figure};
+use engine::core::render::world::clouds::CloudDrift;
 use engine::core::render::world::gpu::pick::Picking;
 use engine::core::render::world::layers::Layered;
 use engine::core::render::world::mannequin::Mannequin;
@@ -45,9 +46,11 @@ use engine::systems::actor::skeleton::Cue;
 use engine::systems::actor::stance::{HandIndex, StanceId};
 use engine::systems::actor::{Action, ActorModel, BodyId, Hitbox, Pose, foot_height, mirror};
 use engine::systems::area::prop::{PropDef, PropEffect, PropId};
-use engine::systems::area::rain::RainField;
+use engine::systems::area::rain::{self, RainField};
 use engine::systems::area::render::view_reach;
-use engine::systems::area::scenery::{self, Eyes, ShapedGround, ShowsProp, Sight, UntoldGround};
+use engine::systems::area::scenery::{
+    self, CloudShade, Eyes, ShapedGround, ShowsProp, Sight, UntoldGround,
+};
 use engine::systems::area::sky;
 use engine::systems::area::sky::Sky;
 use engine::systems::area::{Area, Picture, PlayedGround, Weather};
@@ -92,6 +95,17 @@ const LONG_AGO: UnixMillis = UnixMillis(1_000_000_000);
 static READING_TOPS: WorkKind = WorkKind::new("Reading the stroked ground", WorkStep::Loading);
 static READING_CHANGES: WorkKind = WorkKind::new("Reading the changed ground", WorkStep::Loading);
 
+/// How the clouds of a view's weather come over it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewClouds {
+    /// As they drift.
+    AsTheyDrift,
+    /// Drifted on to some that rain, where its weather does.
+    Sought,
+    /// None shade or rain on it: a picture that must look alike whatever is shown beside it.
+    LeftOut,
+}
+
 /// What a view asks its viewport to show this frame.
 pub struct Request {
     pub key: String,
@@ -116,6 +130,8 @@ pub struct Request {
     pub hour: Option<HourOfDay>,
     /// How hard the rain fell that the ground lies as left by, wet from it or under its snow.
     pub rained: f32,
+    /// How the clouds of its weather come over it.
+    pub clouds: ViewClouds,
     pub content: Content,
     /// The terrain as a brush stroke is shaping it, shown in place of the picture's.
     pub stroke: Option<StrokeTerrain>,
@@ -340,9 +356,15 @@ pub struct Viewports {
     rippled: Option<Arc<Area>>,
     /// The load of the project what stands was last looked over for.
     generation: Option<u64>,
+    /// How far the clouds over what stands have drifted.
+    clouds: Vec2,
 }
 
 impl Viewports {
+    pub(crate) fn clouds(&self) -> Vec2 {
+        self.clouds
+    }
+
     /// The ground the scenery of the view `key` was last drawn over, once it has been drawn.
     pub(super) fn drawn_over(&self, key: &str) -> Option<Rect<Meters>> {
         self.shown.get(key)?.drawn_over
@@ -551,12 +573,17 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
             viewport.renew(world, requested.contains(key.as_str()));
         }
     }
-    // The rain, the snow and the ripples are the world's own, one field of each: they fall and
-    // spread over the last view drawn that shows rain or the ground it left, or the last drawn.
-    let weathered = (requests.iter().rev())
+    // The rain, the snow, the ripples and the clouds' shadows are the world's own, one field of
+    // each: they fall and spread over the last view drawn that shows rain or the ground it left,
+    // or the last drawn, and the shadows over every view under the same weather.
+    let under_clouds = || {
+        let requests = requests.iter().rev();
+        requests.filter(|request| request.clouds != ViewClouds::LeftOut)
+    };
+    let weathered = under_clouds()
         .find(|request| request.weather.rain > 0.0 || request.rained > 0.0)
-        .or(requests.last())
-        .map(|request| request.key.clone());
+        .or(under_clouds().next())
+        .map(|request| (request.key.clone(), request.weather));
     if weathered.is_none() {
         world.remove_resource::<RippledGround>();
         viewports.rippled = None;
@@ -593,12 +620,20 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
                 radius: Meters(0.0),
             });
         }
-        let weathered = weathered.as_deref() == Some(request.key.as_str());
+        let shade = match &weathered {
+            Some((_, weather))
+                if request.clouds != ViewClouds::LeftOut && *weather == request.weather =>
+            {
+                CloudShade::Falls
+            }
+            _ => CloudShade::LeftOut,
+        };
+        let weathered = (weathered.as_ref()).is_some_and(|(key, _)| *key == request.key);
         if weathered {
             ripple(world, &mut viewports.rippled, &request);
         }
         let key = request.key.clone();
-        let pick = viewport.draw(world, editor.project.as_ref(), request, weathered);
+        let pick = viewport.draw(world, editor.project.as_ref(), request, (weathered, shade));
         viewports.found(&key, pick);
     }
     world
@@ -609,6 +644,9 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
     let sounds = mirror::draw(world);
     if !editor.views.toggles.muted {
         play(world, sounds.into_iter().map(|sound| sound.id));
+    }
+    if let Some(clouds) = world.get_resource::<CloudDrift>() {
+        editor.views.area.viewports.clouds = clouds.drift();
     }
     for viewport in editor.views.area.viewports.shown.values_mut() {
         viewport.holding = viewport.holds_through(world);
@@ -754,13 +792,13 @@ impl RenderedView {
     }
 
     /// Draws what `request` asks for of the files of `project`, the rain falling over it where it is
-    /// the view `weathered`: what the world found under the pointer.
+    /// the view `weathered` and its clouds' `shade` over it: what the world found under the pointer.
     fn draw(
         &mut self,
         world: &mut World,
         project: Option<&Project>,
         mut request: Request,
-        weathered: bool,
+        (weathered, shade): (bool, CloudShade),
     ) -> Option<StagePick> {
         self.set_active(world, true);
         origin::move_origin(world, request.camera.origin());
@@ -798,10 +836,18 @@ impl RenderedView {
         {
             world.entity_mut(self.root).insert(ground_of(&area));
         }
+        if weathered && request.clouds == ViewClouds::Sought {
+            rain::drift_on_to_rain(
+                world,
+                area.at_hand(),
+                &request.weather,
+                request.camera.target,
+            );
+        }
         let daylight = request.hour.map_or(Daylight::Fixed, Daylight::Hour);
-        self.scene.light(world, &request, daylight, self.camera);
+        (self.scene).light(world, (&request, shade), daylight, self.camera);
         self.scene.shade(world, self.camera);
-        if world.contains_resource::<Content>() {
+        if shade == CloudShade::Falls && world.contains_resource::<Content>() {
             let rain = if weathered {
                 world.resource::<RainField>().rain_at(request.camera.target)
             } else {
