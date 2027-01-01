@@ -4,13 +4,14 @@ pub mod pictures;
 pub mod survey;
 pub mod tab;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::f32::consts::TAU;
 use std::sync::Arc;
 
 use bevy::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use strum::VariantArray;
 use ui::egui::emath::TSTransform;
 use ui::egui::epaint::{Mesh, Vertex};
 use ui::egui::{self, Align2, Color32, Pos2, Sense, Shape, Stroke, Ui, Vec2};
@@ -227,6 +228,37 @@ pub enum MapMarkKind {
     Loot,
 }
 
+impl MapMarkKind {
+    fn element(self) -> MinimapElement {
+        match self {
+            MapMarkKind::Townsperson => MinimapElement::Townsfolk,
+            MapMarkKind::Character => MinimapElement::OtherPlayers,
+            MapMarkKind::PartyMember => MinimapElement::PartyMembers,
+            MapMarkKind::WayOut => MinimapElement::WaysOut,
+            MapMarkKind::Loot => MinimapElement::Loot,
+        }
+    }
+}
+
+/// A part of the minimap its player may leave out.
+#[derive(
+    Serialize, Deserialize, VariantArray, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum MinimapElement {
+    Me,
+    PartyMembers,
+    OtherPlayers,
+    Townsfolk,
+    /// The marks people wear over their own, such as of a quest they offer.
+    Attention,
+    WaysOut,
+    Loot,
+    SightRing,
+    ViewDirection,
+    North,
+}
+
 #[derive(Clone, Debug)]
 pub struct MapMark {
     pub kind: MapMarkKind,
@@ -370,6 +402,7 @@ struct MapView {
     content: Content,
     /// Whether the map shows an area its viewer is not in.
     away: bool,
+    hidden: BTreeSet<MinimapElement>,
 }
 
 #[derive(Clone, Copy)]
@@ -408,6 +441,7 @@ impl MapView {
             window: window(at),
             content: world.resource::<Content>().clone(),
             away: false,
+            hidden: BTreeSet::new(),
         })
     }
 
@@ -420,6 +454,10 @@ impl MapView {
             MapWindow::Disc { .. } => "minimap",
             MapWindow::Sheet { .. } => "map",
         }
+    }
+
+    fn shows(&self, element: MinimapElement) -> bool {
+        !self.hidden.contains(&element)
     }
 
     fn turns(&self) -> bool {
@@ -517,13 +555,23 @@ fn chart(ui: &mut Ui, world: &mut World, view: &MapView, pin: Option<&MapPin>) {
     ground_under(ui, world, view);
     let names = regions(ui, view);
     if !view.away {
-        if !view.turns() {
+        if !view.turns() && view.shows(MinimapElement::ViewDirection) {
             wedge(ui, view);
         }
-        sight_ring(ui, view);
-        let marks = marks(world, view.me);
+        if view.shows(MinimapElement::SightRing) {
+            sight_ring(ui, view);
+        }
+        let mut marks = marks(world, view.me);
+        marks.retain(|mark| view.shows(mark.kind.element()));
+        if !view.shows(MinimapElement::Attention) {
+            for mark in &mut marks {
+                mark.attention.clear();
+            }
+        }
         marked(ui, world, view, &marks);
-        myself(ui, view);
+        if view.shows(MinimapElement::Me) {
+            myself(ui, view);
+        }
     }
     if let Some(pin) = pin {
         pinned(ui, view, pin);

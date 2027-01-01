@@ -12,7 +12,7 @@ use engine::core::work::{OffFrame, Work, WorkKind, WorkStep, off_frame};
 use engine::systems::area::{Area, AreaDef, AreaModule};
 use engine::systems::region::Whereabouts;
 use ui::controls::CONTROL_HEIGHT;
-use ui::egui::{Align, Label, Layout, TextStyle, TextWrapMode, Ui, WidgetText};
+use ui::egui::{Align, Label, Layout, TextStyle, TextWrapMode, Ui, Vec2, WidgetText};
 use ui::input::NumberField;
 use ui::{menu, theme, words};
 
@@ -33,6 +33,8 @@ const MARGIN: f32 = 3.0;
 pub struct Readout {
     /// What is under the pointer, part by part.
     pub under: Vec<String>,
+    /// Where the pointer is on the ground.
+    pub at: Option<String>,
     /// What a gesture left out, said until the next one.
     pub skipped: Option<String>,
 }
@@ -40,16 +42,22 @@ pub struct Readout {
 impl Readout {
     /// The line as it reads, for what asks about it without seeing it.
     pub fn said(&self) -> String {
-        (self.under.iter().chain(&self.skipped))
-            .cloned()
-            .collect::<Vec<_>>()
-            .join(" · ")
+        joined(self.under.iter().chain(&self.skipped).chain(&self.at))
     }
+
+    fn beside_the_place(&self) -> String {
+        joined(self.under.iter().chain(&self.skipped))
+    }
+}
+
+fn joined<'a>(parts: impl Iterator<Item = &'a String>) -> String {
+    parts.cloned().collect::<Vec<_>>().join(" · ")
 }
 
 /// Takes down what the readout says of where the pointer is on `frame`'s stage.
 pub(super) fn tell(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
     let mut under = Vec::new();
+    let at = frame.pointer_ground.map(place_said);
     if let Some(ground) = frame.pointer_ground {
         if frame.in_map(ground) {
             let place = (frame.content.by_path::<AreaDef>(&frame.bundle))
@@ -60,11 +68,6 @@ pub(super) fn tell(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
                     .map(|place| place.trail.join(" › ")),
             );
         }
-        under.push(format!(
-            "{}, {} m",
-            forms::metres(ground.x),
-            forms::metres(ground.y)
-        ));
         if frame.in_map(ground) {
             let view = editor.views.area.view(view_key);
             under.extend(view.ground_told.of(
@@ -75,27 +78,50 @@ pub(super) fn tell(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
             ));
         }
     }
-    editor.views.area.view_mut(view_key).readout.under = under;
+    let readout = &mut editor.views.area.view_mut(view_key).readout;
+    (readout.under, readout.at) = (under, at);
 }
 
-/// The readout: what is under the pointer on the left, and on the right what is selected with
-/// its position and size to type, and the corners of an outline or a line. What is typed takes
-/// its room first; the name of what is selected and the line about the pointer share the rest.
+/// Always to the centimetre, so it is as long from one spot to the next.
+fn place_said(at: Pos<Meters>) -> String {
+    words::with_minus(format_args!("{:.2}, {:.2} m", at.x, at.y))
+}
+
+/// The readout: what is under the pointer on the left, and on the right where the pointer is, in
+/// room of its own that holds any spot of the map, so nothing beside it moves as the pointer does.
+/// Before it stands what is selected with its position and size to type, and the corners of an
+/// outline or a line. What is typed takes its room first; the name of what is selected and the
+/// line about the pointer share the rest.
 pub(super) fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
-    let said = theme::muted(editor.views.area.view(view_key).readout.said()).size(12.0);
+    let readout = &editor.views.area.view(view_key).readout;
+    let small = |text: String| theme::muted(text).size(12.0);
+    let said = small(readout.beside_the_place());
+    let place = small(readout.at.clone().unwrap_or_default());
+    let size = snapshot.area().size;
+    let widest: String = place_said(Pos::new(-size.width, -size.height))
+        .chars()
+        .map(|c| if c.is_ascii_digit() { '0' } else { c })
+        .collect();
+    let width = |ui: &Ui, text: WidgetText| {
+        text.into_galley(
+            ui,
+            Some(TextWrapMode::Extend),
+            f32::INFINITY,
+            TextStyle::Body,
+        )
+        .size()
+        .x
+    };
     ui.horizontal_centered(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.add_space(EDGE);
-            let written = WidgetText::from(said.clone())
-                .into_galley(
-                    ui,
-                    Some(TextWrapMode::Extend),
-                    f32::INFINITY,
-                    TextStyle::Body,
-                )
-                .size()
-                .x;
-            let beside = written + EDGE + ui.spacing().item_spacing.x;
+            let room = Vec2::new(width(ui, small(widest).into()), ui.available_height());
+            ui.allocate_ui_with_layout(room, Layout::right_to_left(Align::Center), |ui| {
+                ui.set_min_width(room.x);
+                ui.add(Label::new(place).extend());
+            });
+            ui.add_space(EDGE);
+            let beside = width(ui, said.clone().into()) + EDGE + ui.spacing().item_spacing.x;
             selected(editor, ui, view_key, snapshot, beside);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.add_space(EDGE);

@@ -26,7 +26,7 @@ use crate::core::text::{CharactersPerSecond, Typing};
 use crate::core::units::{Percent, Seconds, WindowPx};
 use crate::core::vfx::render::FlashStrength;
 use crate::systems::actor::plate;
-use crate::systems::area_map::MapReachStep;
+use crate::systems::area_map::{MapReachStep, MinimapElement};
 use crate::systems::attention::AttentionMark;
 use crate::systems::chat::ChatEmbedKind;
 use crate::systems::hud;
@@ -257,6 +257,9 @@ fn show_first_column(ui: &mut Ui, settings: &mut Mut<UserSettings>, game: &GameS
     sheet::section(ui, words.section_hud());
     show_hud(ui, settings, words);
     ui.add_space(SECTION_GAP);
+    sheet::section(ui, words.section_minimap());
+    show_minimap(ui, settings, words);
+    ui.add_space(SECTION_GAP);
     sheet::section(ui, words.section_items());
     show_items(ui, settings, &game.rarities, words);
     ui.add_space(SECTION_GAP);
@@ -419,14 +422,6 @@ fn flash_slider(
 
 fn show_hud(ui: &mut Ui, settings: &mut Mut<UserSettings>, words: &SettingsMessages) {
     controls::form(ui, ("settings", "hud"), |ui| {
-        let mut turns = settings.minimap_turns();
-        if controls::toggle(ui, words.minimap_turns(), &mut turns)
-            .hinted(words.minimap_turns_hint())
-            .changed()
-        {
-            settings.toggle_minimap_turning();
-        }
-        ui.end_row();
         let label = ui.label(words.tracker_backing());
         tracker_backing_slider(ui, settings, words, label.id);
         ui.end_row();
@@ -439,6 +434,26 @@ fn show_hud(ui: &mut Ui, settings: &mut Mut<UserSettings>, words: &SettingsMessa
             settings.reset_hud();
         }
         ui.end_row();
+    });
+}
+
+fn show_minimap(ui: &mut Ui, settings: &mut Mut<UserSettings>, words: &SettingsMessages) {
+    controls::form(ui, ("settings", "minimap"), |ui| {
+        let mut turns = settings.minimap_turns();
+        if controls::toggle(ui, words.minimap_turns(), &mut turns)
+            .hinted(words.minimap_turns_hint())
+            .changed()
+        {
+            settings.toggle_minimap_turning();
+        }
+        ui.end_row();
+        for &element in MinimapElement::VARIANTS {
+            let mut shown = !settings.minimap_hidden().contains(&element);
+            if controls::toggle(ui, minimap_element_name(element, words), &mut shown).changed() {
+                settings.show_on_minimap(element, shown);
+            }
+            ui.end_row();
+        }
     });
 }
 
@@ -877,6 +892,21 @@ fn embed_name(kind: ChatEmbedKind, words: &SettingsMessages) -> &str {
     }
 }
 
+fn minimap_element_name(element: MinimapElement, words: &SettingsMessages) -> &str {
+    match element {
+        MinimapElement::Me => words.minimap_you(),
+        MinimapElement::PartyMembers => words.minimap_party_members(),
+        MinimapElement::OtherPlayers => words.minimap_other_players(),
+        MinimapElement::Townsfolk => words.minimap_townsfolk(),
+        MinimapElement::Attention => words.minimap_attention(),
+        MinimapElement::WaysOut => words.minimap_ways_out(),
+        MinimapElement::Loot => words.minimap_loot(),
+        MinimapElement::SightRing => words.minimap_sight_ring(),
+        MinimapElement::ViewDirection => words.minimap_view_direction(),
+        MinimapElement::North => words.minimap_north(),
+    }
+}
+
 fn quality_name(quality: Quality, words: &SettingsMessages) -> &str {
     match quality {
         Quality::Lowest => words.level_lowest(),
@@ -1079,6 +1109,18 @@ impl UserSettings {
         self.ui.minimap.reach = Some(step);
     }
 
+    pub(crate) fn minimap_hidden(&self) -> &BTreeSet<MinimapElement> {
+        &self.ui.minimap.hidden
+    }
+
+    fn show_on_minimap(&mut self, element: MinimapElement, shown: bool) {
+        if shown {
+            self.ui.minimap.hidden.remove(&element);
+        } else {
+            self.ui.minimap.hidden.insert(element);
+        }
+    }
+
     pub(crate) fn tracker_backing(&self) -> Percent {
         self.ui.tracker_backing
     }
@@ -1243,6 +1285,8 @@ struct MinimapSettings {
     /// None keeps the reach the game's sight gives.
     #[serde(default)]
     reach: Option<MapReachStep>,
+    #[serde(default)]
+    hidden: BTreeSet<MinimapElement>,
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -1420,6 +1464,8 @@ messages! {
         section_interface,
         /// The heading of the settings page's hud section.
         section_hud,
+        /// The heading of the settings page's minimap section.
+        section_minimap,
         /// The heading of the settings page's items section.
         section_items,
         /// The heading of the settings page's camera section.
@@ -1484,6 +1530,26 @@ messages! {
         minimap_turns,
         /// What the tooltip of the settings row for the minimap turning with the camera says.
         minimap_turns_hint,
+        /// The label of the settings row for the minimap showing the player's own arrow.
+        minimap_you,
+        /// The label of the settings row for the minimap showing party members.
+        minimap_party_members,
+        /// The label of the settings row for the minimap showing players outside the party.
+        minimap_other_players,
+        /// The label of the settings row for the minimap showing townspeople.
+        minimap_townsfolk,
+        /// The label of the settings row for the minimap showing the marks people wear.
+        minimap_attention,
+        /// The label of the settings row for the minimap showing ways out of the area.
+        minimap_ways_out,
+        /// The label of the settings row for the minimap showing items on the ground.
+        minimap_loot,
+        /// The label of the settings row for the minimap showing the ring round all the player sees.
+        minimap_sight_ring,
+        /// The label of the settings row for the minimap showing where the camera looks.
+        minimap_view_direction,
+        /// The label of the settings row for the minimap showing the north bead.
+        minimap_north,
         /// The label of the settings row for how dark the quest tracker's backing is.
         tracker_backing,
         /// What the quest tracker backing slider says of its value when there is no backing.

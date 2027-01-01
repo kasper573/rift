@@ -2,7 +2,7 @@ use bevy::prelude::*;
 use ui::egui::{self, CornerRadius, Pos2, Sense, Stroke, Ui, Vec2};
 use ui::{ink, slip};
 
-use super::{MapView, MapWindow};
+use super::{MapView, MapWindow, MinimapElement};
 use crate::core::content::Content;
 use crate::core::units::Radians;
 use crate::systems::hud::menu::{self, MenuTabName};
@@ -50,11 +50,13 @@ impl HudWidget for MinimapWidget {
             |reaches, sight| chosen.unwrap_or(reaches.step_reaching(sight)),
             |_| MapWindow::Disc { center, turning },
         );
-        let Some(view) = view else {
+        let hidden = user.minimap_hidden().clone();
+        let Some(mut view) = view else {
             ui.painter().circle_filled(center, GROUND, super::BLANK);
             rim(ui, center);
             return None;
         };
+        view.hidden = hidden;
         let content = world.resource::<Content>().clone();
         let place = region::place_at(world, view.area, view.at);
         let area_name = place.label.clone();
@@ -69,7 +71,9 @@ impl HudWidget for MinimapWidget {
         });
         super::chart(ui, world, &view, None);
         rim(ui, center);
-        super::north_bead(ui, world, center + view.north() * (GROUND + RIM / 2.0));
+        if view.shows(MinimapElement::North) {
+            super::north_bead(ui, world, center + view.north() * (GROUND + RIM / 2.0));
+        }
         let buttons =
             [CLOSER_AT, WIDER_AT].map(|angle| center + Vec2::angled(angle.0) * (DISC / 2.0 - 1.0));
         let stepped = super::reach_buttons(ui, &view, buttons)

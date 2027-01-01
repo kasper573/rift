@@ -276,7 +276,7 @@ fn creatures_laid_in_an_area_stand_on_its_stage_near_and_far() {
 
 /// What is said over and under a stage keeps to its room however narrow the stage is: a label
 /// begun near the stage's side stands whole inside it, and the line about the pointer ends before
-/// what is typed of the selection.
+/// what is typed of the selection, all of it standing still as the pointer moves.
 #[test]
 fn the_words_of_a_narrow_stage_keep_to_their_room() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
@@ -339,6 +339,18 @@ fn the_words_of_a_narrow_stage_keep_to_their_room() {
             );
         }
     }
+
+    let nudged = vec![egui::Event::PointerMoved(over + egui::vec2(3.0, 2.0))];
+    support::area_frames(&mut frames, &mut editor, &area(), nudged);
+    let moved = support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+    let moved: Vec<&(String, egui::Rect)> =
+        (moved.0.iter()).filter(|(_, rect)| below(rect)).collect();
+    let changed: Vec<_> = (line.iter()).filter(|said| !moved.contains(said)).collect();
+    assert!(
+        matches!(changed[..], [(place, _)] if place.ends_with(" m")),
+        "only where the pointer is changes as it moves, and nothing beside it shifts: \
+         {line:?} became {moved:?}"
+    );
 }
 
 /// The strip over a stage keeps to its room however much it says: the button that looks straight
