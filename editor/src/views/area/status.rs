@@ -42,15 +42,15 @@ pub struct Readout {
 impl Readout {
     /// The line as it reads, for what asks about it without seeing it.
     pub fn said(&self) -> String {
-        joined(self.under.iter().chain(&self.skipped).chain(&self.at))
+        in_one_line(self.under.iter().chain(&self.skipped).chain(&self.at))
     }
 
     fn beside_the_place(&self) -> String {
-        joined(self.under.iter().chain(&self.skipped))
+        in_one_line(self.under.iter().chain(&self.skipped))
     }
 }
 
-fn joined<'a>(parts: impl Iterator<Item = &'a String>) -> String {
+fn in_one_line<'a>(parts: impl Iterator<Item = &'a String>) -> String {
     parts.cloned().collect::<Vec<_>>().join(" · ")
 }
 
