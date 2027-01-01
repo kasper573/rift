@@ -57,6 +57,7 @@ mod notification;
 mod parties;
 mod parts;
 mod place;
+mod pops;
 mod population;
 mod poses;
 mod probe;

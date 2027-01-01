@@ -41,8 +41,9 @@ pub struct SiteFrame {
 pub enum SitePlace {
     /// On the ground, `footprint` metres across.
     World { footprint: Vec2 },
-    /// On the presented frame, `center` window pixels from its middle with y up.
-    Screen { center: Vec2 },
+    /// On the presented frame, `center` window pixels from its middle with y up, drawn over
+    /// every line of text there that is over fewer than `over`.
+    Screen { center: Vec2, over: u32 },
 }
 
 /// The image a shader samples through the prelude's `sample`: the texel rect of the site within
@@ -122,7 +123,7 @@ pub fn present_shader(
     params: ParamsUniform,
     run: Run,
 ) {
-    let (SitePlace::Screen { center }, Some(texture)) = (frame.place, &frame.texture) else {
+    let (SitePlace::Screen { center, over }, Some(texture)) = (frame.place, &frame.texture) else {
         hide(world, piece);
         return;
     };
@@ -145,7 +146,7 @@ pub fn present_shader(
     let mut entity = world.entity_mut(piece);
     if let Some(mut shown) = entity.get_mut::<Transform>() {
         shown.set_if_neq(Transform {
-            translation: center.extend(TEXT_Z),
+            translation: center.extend(TEXT_Z + over as f32 * TEXT_STEP),
             scale: frame.size.extend(1.0),
             ..default()
         });
@@ -203,11 +204,12 @@ impl SiteFrame {
     }
 
     /// A line of text drawn on the screen at `center`, in window pixels from the window's middle
-    /// with y up, over `texture`, the text's coverage as an image's alpha.
-    pub fn text(center: Vec2, size: Vec2, texture: SiteTexture) -> SiteFrame {
+    /// with y up, over `texture`, the text's coverage as an image's alpha. Where lines overlap,
+    /// the one over more of them, as `over` counts, covers the other.
+    pub fn text(center: Vec2, over: u32, size: Vec2, texture: SiteTexture) -> SiteFrame {
         SiteFrame {
             kind: SiteKind::Text,
-            place: SitePlace::Screen { center },
+            place: SitePlace::Screen { center, over },
             size,
             facing: Radians::default(),
             body: SiteBody {
@@ -286,8 +288,12 @@ impl Material2d for TextMaterial {
     }
 }
 
-/// How far above the presented frame a line of text is drawn.
+/// How far above the presented frame the lowest line of text is drawn.
 const TEXT_Z: f32 = 3.0;
+/// How far above a line of text the one over it is drawn. Lines at one depth are drawn in the
+/// order the frame happens to queue them in, which changes from frame to frame: where they
+/// overlap, they flicker.
+const TEXT_STEP: f32 = 1.0 / 1024.0;
 
 fn bounds(points: &[Pos<Meters>]) -> (DVec2, DVec2) {
     if points.is_empty() {

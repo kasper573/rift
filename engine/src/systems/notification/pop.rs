@@ -462,7 +462,8 @@ impl Pops {
     }
 
     /// Draws the pops where they have flown to over a picture of `window` pixels, in which
-    /// `origin` says where they leave an actor's body, and lets go of those whose time is up.
+    /// `origin` says where they leave an actor's body, each over those that burst before it, and
+    /// lets go of those whose time is up.
     pub fn draw(
         &mut self,
         world: &mut World,
@@ -508,13 +509,15 @@ impl Pops {
                 progress: t / lasts.0,
                 time: age,
             };
+            // A pop covers those that burst before it.
+            let over = kept.len() as u32;
             let present = |world: &mut World, piece: Entity, min: Vec2, size: Vec2, texture| {
                 let corner = min.round();
                 let center = Vec2::new(
                     corner.x + size.x / 2.0 - window.x / 2.0,
                     window.y / 2.0 - (corner.y + size.y / 2.0),
                 );
-                let frame = SiteFrame::text(center, size, texture);
+                let frame = SiteFrame::text(center, over, size, texture);
                 present_shader(world, piece, &frame, compiled.clone(), packed, run);
             };
             let texture = SiteTexture {
