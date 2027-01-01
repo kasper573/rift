@@ -40,6 +40,8 @@ pub struct Body {
     figure: Figure,
     rig: Entity,
     skins: Vec<Entity>,
+    /// The skins it has taken off, drawn until all it put on instead is.
+    shed: Vec<Entity>,
     joints: HashMap<String, Entity>,
     /// Where each joint's bone ends, in the joint's own space.
     tails: HashMap<Entity, Vec3>,
@@ -139,6 +141,15 @@ impl Body {
         self.gather_limbs();
     }
 
+    /// The skins it took off, to be taken down now that all it wears is drawn: none until then.
+    fn shed(&mut self) -> Vec<Entity> {
+        if self.drawn() {
+            std::mem::take(&mut self.shed)
+        } else {
+            Vec::new()
+        }
+    }
+
     fn gather_limbs(&mut self) {
         let mut thickest: HashMap<Entity, (f32, Vec<Limb>)> = HashMap::new();
         for worn in self.worn.values() {
@@ -171,6 +182,7 @@ pub fn dress(world: &mut World, entity: Entity, figure: &Figure) {
         .map(|body| {
             std::iter::once(body.rig)
                 .chain(body.skins.iter().copied())
+                .chain(body.shed.iter().copied())
                 .collect()
         })
         .unwrap_or_default();
@@ -221,6 +233,7 @@ pub fn dress(world: &mut World, entity: Entity, figure: &Figure) {
         figure: figure.clone(),
         rig,
         skins,
+        shed: Vec::new(),
         joints,
         tails,
         worn: HashMap::new(),
@@ -230,7 +243,8 @@ pub fn dress(world: &mut World, entity: Entity, figure: &Figure) {
 }
 
 /// Swaps the skins of the body standing under `entity` for `skins`, keeping its rig and what plays
-/// on it: a skin it already wears stays as it is.
+/// on it: a skin it already wears stays as it is, and one it takes off is drawn until all it puts
+/// on is, so the body is never seen without.
 pub fn reskin(world: &mut World, entity: Entity, skins: &[Skin]) {
     let Some(body) = world.get::<Body>(entity) else {
         return;
@@ -243,24 +257,30 @@ pub fn reskin(world: &mut World, entity: Entity, skins: &[Skin]) {
         .zip(body.skins.iter().copied())
         .collect();
     let mut scenes: Vec<Entity> = Vec::new();
-    for (file, scene) in &kept {
-        if !skins.contains(file)
-            && let Ok(scene) = world.get_entity_mut(*scene)
-        {
-            scene.despawn();
-        }
-    }
     for skin in skins {
         match kept.iter().find(|(file, _)| file == skin) {
             Some((_, scene)) => scenes.push(*scene),
             None => scenes.push(spawn_skin(world, entity, skin)),
         }
     }
-    if let Some(mut body) = world.get_mut::<Body>(entity) {
-        body.figure.skins = skins.to_vec();
-        body.worn.retain(|skin, _| scenes.contains(skin));
-        body.gather_limbs();
-        body.skins = scenes;
+    let Some(mut body) = world.get_mut::<Body>(entity) else {
+        return;
+    };
+    let (seen, unseen): (Vec<Entity>, Vec<Entity>) = kept
+        .iter()
+        .filter(|(file, _)| !skins.contains(file))
+        .map(|(_, scene)| *scene)
+        .partition(|scene| body.worn.contains_key(scene));
+    body.figure.skins = skins.to_vec();
+    body.worn.retain(|skin, _| scenes.contains(skin));
+    body.gather_limbs();
+    body.skins = scenes;
+    body.shed.extend(seen);
+    let gone = body.shed();
+    for scene in unseen.into_iter().chain(gone) {
+        if let Ok(scene) = world.get_entity_mut(scene) {
+            scene.despawn();
+        }
     }
 }
 
@@ -421,6 +441,9 @@ fn bind(
         body.wear(scene, limbs);
         *visibility = Visibility::Inherited;
         commands.entity(scene).remove::<SkinOf>();
+        for shed in body.shed() {
+            commands.entity(shed).despawn();
+        }
     }
 }
 

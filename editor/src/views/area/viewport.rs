@@ -329,9 +329,9 @@ struct StageProps {
 }
 
 impl StandingActor {
-    /// Whether the same rig in the same clip stands here, however it is placed or held.
+    /// Whether the same rig in the same clip stands here, however it is dressed, placed or held.
     fn same_rig(&self, other: &StandingActor) -> bool {
-        self.body == other.body && self.clip == other.clip
+        self.body.rig == other.body.rig && self.clip == other.clip
     }
 }
 
@@ -1473,8 +1473,9 @@ impl RenderedView {
         }
     }
 
-    /// Stands the cast: a rig already standing in its clip is moved and held where it is asked
-    /// to, the rest are spawned anew.
+    /// Stands the cast: a rig already standing in its clip is dressed, moved and held as it is
+    /// asked to, the rest are spawned anew. A rig stood anew is at rest until its clip plays on
+    /// it, so one that only changes what it wears is never stood anew.
     fn people(&mut self, world: &mut World, cast: Arc<[StandingActor]>) {
         if self
             .cast
@@ -1490,9 +1491,13 @@ impl RenderedView {
         let mut spare: Vec<(StandingActor, Entity)> = stood.iter().cloned().zip(entities).collect();
         let mut kept: Vec<Entity> = Vec::with_capacity(cast.len());
         for standing in cast.iter() {
+            let dressed_alike = |(old, _): &(StandingActor, Entity)| {
+                old.same_rig(standing) && old.body.skins == standing.body.skins
+            };
             let reused = spare
                 .iter()
-                .position(|(old, _)| old.same_rig(standing))
+                .position(dressed_alike)
+                .or_else(|| spare.iter().position(|(old, _)| old.same_rig(standing)))
                 .map(|index| spare.remove(index).1);
             let entity = match reused {
                 Some(entity) => {
@@ -1503,6 +1508,7 @@ impl RenderedView {
                     if let Some(mut mannequin) = world.get_mut::<Mannequin>(entity) {
                         mannequin.hold(standing.held);
                     }
+                    body::reskin(world, entity, &standing.body.skins);
                     rehang(world, entity, &standing.props);
                     ask_layers(world, entity, standing.layers);
                     world.entity_mut(entity).insert(standing.shows.clone());

@@ -25,6 +25,7 @@ use engine::core::babble::BabblePlugin;
 use engine::core::content::{Content, ContentFile};
 use engine::core::math::Rng;
 use engine::core::render::world::WorldScenePlugin;
+use engine::core::render::world::body::Body;
 use engine::core::render::{WorldPlace, facing_rotation};
 use engine::core::stage::StagePlugin;
 use engine::core::text::StyledTextPlugin;
@@ -473,6 +474,84 @@ fn a_blow_that_comes_to_nothing_on_the_page_of_a_status_shows_what_it_was_of() {
     let taken = project.outside_changes(FolderChange::Files(vec![FLAME.to_owned()]));
     assert_eq!(taken, [FLAME]);
     shows_picture(&mut app, drawn_anew);
+}
+
+/// A creature's page shows it in what it wears now without a break: the rig it stands on plays on
+/// as it was, and what it wore is drawn until what it puts on is.
+#[test]
+fn a_creature_whose_look_changes_on_its_page_goes_on_in_its_clip_and_never_undressed() {
+    let game = support::game_from(Game::new().npc("guard", 10.0, json!({})).pieces(
+        "guard",
+        "torso",
+        &["shirt", "coat"],
+    ))
+    .edit("npc", "guard", |guard| {
+        guard["look"]["wears"] = json!(["shirt"]);
+    });
+    let scratch = tempfile::tempdir().expect("scratch");
+    let folder = scratch.path().join("game");
+    game.write_to(&folder);
+    let mut app = windowless(&scratch);
+    let guard = path("npc", "guard");
+    app.world_mut()
+        .resource_mut::<Editor>()
+        .open_row(NpcDef::TABLE, &guard);
+
+    /// The models drawn on the body whose clip plays on `rig`, or on the one that plays a clip
+    /// where none is named, with the rig it plays on.
+    fn drawn(app: &mut App, rig: Option<Entity>) -> Option<(Entity, Vec<String>)> {
+        let world = app.world_mut();
+        let mut bodies = world.query::<(Entity, &Body)>();
+        let (stood, on) = bodies.iter(world).find_map(|(stood, body)| {
+            let on = body.player()?;
+            let player = world.get::<AnimationPlayer>(on)?;
+            let asked = rig.map_or(player.playing_animations().next().is_some(), |rig| {
+                rig == on
+            });
+            asked.then_some((stood, on))
+        })?;
+        let mut skins = world.query::<(&WorldAssetRoot, &ChildOf, &Visibility)>();
+        let files = skins
+            .iter(world)
+            .filter(|(_, of, shown)| of.parent() == stood && **shown != Visibility::Hidden)
+            .filter_map(|(skin, ..)| Some(skin.0.path()?.path().to_string_lossy().into_owned()))
+            .collect();
+        Some((on, files))
+    }
+    let wears = |drawn: &[String], piece: &str| drawn.iter().any(|file| file.contains(piece));
+    testkit::until(&mut app, |app| {
+        drawn(app, None).is_some_and(|(_, drawn)| wears(&drawn, "shirt"))
+    });
+    let (rig, _) = drawn(&mut app, None).expect("the guard stands in its shirt");
+
+    let file = folder.join(&guard);
+    let mut fields: Value =
+        serde_json::from_slice(&std::fs::read(&file).expect("the guard's file")).expect("JSON");
+    fields["look"]["wears"] = json!(["coat"]);
+    std::fs::write(&file, serde_json::to_vec(&fields).expect("JSON")).expect("the look changes");
+    let mut editor = app.world_mut().resource_mut::<Editor>();
+    let project = editor.project.as_mut().expect("a project");
+    project.outside_changes(FolderChange::Files(vec![guard.clone()]));
+
+    for frames in 1.. {
+        assert!(frames < 2_000, "the coat was never drawn");
+        app.update();
+        let Some((_, drawn)) = drawn(&mut app, Some(rig)) else {
+            panic!(
+                "the rig the guard's clip played on is gone {frames} frames after its look \
+                 changed: a rig stood anew is at rest until its clip plays on it"
+            );
+        };
+        assert!(
+            wears(&drawn, "shirt") != wears(&drawn, "coat"),
+            "{frames} frames after its look changed the guard is drawn in {drawn:?}, not in \
+             its shirt until it is in its coat"
+        );
+        if wears(&drawn, "coat") {
+            break;
+        }
+        std::thread::yield_now();
+    }
 }
 
 /// The editor on the game `scratch` holds, drawing for no window and with no graphics card.
