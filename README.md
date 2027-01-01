@@ -2,7 +2,7 @@
 
 An opinionated mmorpg engine and editor, written in Rust on [Bevy](https://bevyengine.org/).
 
-[Video of the game editor](editor/trailer.mp4)
+https://github.com/user-attachments/assets/3582fdd3-d0d6-4a77-b523-585c2f4fe85d
 
 An showcase game is available to download and at http://k573.dev
 
